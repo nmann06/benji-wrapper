@@ -1,5 +1,26 @@
 #!/usr/bin/env bash
 # The Jarvis window: Claude Code with a screen of its own (jarvis_code/, run from its venv by launch.py).
+# Over ssh it runs in a tmux session of its own, so /tmux can detach it and `jarvis-code attach`
+# get back to it (jarvis_code/detach.py); --no-tmux or JARVIS_NO_TMUX=1 opens it without.
 here="$(dirname "$(readlink -f "$0")")"
 export COLORTERM="${COLORTERM:-truecolor}"  # ssh doesn't pass it on; Windows Terminal does 24-bit
-exec "$here/.venv/bin/python" -I "$here/launch.py" "$@"
+py="$here/.venv/bin/python"
+
+if [ "${1-}" = attach ] || [ "${1-}" = --attach ]; then
+    exec "$py" -I "$here/jarvis_code/detach.py" attach
+fi
+
+args=() help=
+for arg in "$@"; do
+    case "$arg" in
+        --no-tmux) export JARVIS_NO_TMUX=1 ;;
+        -h|--help) help=1; args+=("$arg") ;;
+        *) args+=("$arg") ;;
+    esac
+done
+
+if [ -z "${JARVIS_NO_TMUX-}" ] && [ -z "${TMUX-}" ] && [ -z "$help" ] \
+        && [ -n "${SSH_CONNECTION-}${SSH_TTY-}" ] && [ -t 0 ] && [ -t 1 ] && command -v tmux >/dev/null; then
+    exec "$py" -I "$here/jarvis_code/detach.py" start "${args[@]}"
+fi
+exec "$py" -I "$here/launch.py" "${args[@]}"

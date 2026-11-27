@@ -9,6 +9,10 @@
     jarvis --colour grey      this window in another colour (/colour changes it for good)
     jarvis --compact          a one-line J.A.R.V.I.S. on top instead of the big letters
     jarvis-grey               both: grey, without the big letters
+
+For a job run with nobody watching (Jarvis's local tasks):
+    jarvis -p "..." --unattended --name "Local task: 353 prelab" --session-id <uuid> \
+           --append-system-prompt "..." --disallowed-tools AskUserQuestion
 """
 
 import argparse
@@ -16,7 +20,7 @@ import os
 import sys
 
 MODES = ["default", "acceptEdits", "plan", "auto", "bypassPermissions"]
-COLOURS = ["blue", "cyan", "teal", "green", "yellow", "orange", "red", "pink", "purple", "grey"]  # as colour.py
+COLOURS = ["blue", "cyan", "teal", "green", "yellow", "orange", "red", "pink", "purple", "dark-purple", "grey"]  # as colour.py
 
 
 def parse(argv):
@@ -39,6 +43,17 @@ def parse(argv):
                         help="this window's colour: " + ", ".join(COLOURS) + " (default: /colour's choice)")
     parser.add_argument("--compact", action="store_true",
                         help="a one-line J.A.R.V.I.S. on top instead of the big letters")
+    parser.add_argument("--append-system-prompt", dest="system_prompt", metavar="TEXT",
+                        help="more instructions for Claude, after the persona's")
+    parser.add_argument("--name", help="name the new conversation (its title in /resume and the window's)")
+    parser.add_argument("--session-id", metavar="UUID", help="the new conversation's id")
+    parser.add_argument("--disallowed-tools", metavar="TOOLS",
+                        help="tools Claude may not use, comma- or space-separated (e.g. AskUserQuestion)")
+    parser.add_argument("--unattended", action="store_true",
+                        help="nobody is watching: questions are answered with \"go with your best guess\", and "
+                             "permission prompts are refused if nobody answers them in time, until you type here")
+    parser.add_argument("--no-tmux", action="store_true",
+                        help="over ssh, open without the tmux session /tmux detaches (jarvis-code takes it)")
     parser.add_argument("--log", metavar="FILE", help="write everything said with Claude Code to FILE, each line timed")
     return parser.parse_args(argv)
 
@@ -58,7 +73,10 @@ def main(argv=None):
     options = Options(cwd=os.getcwd(), model=args.model, effort=args.effort,
                       permission_mode=args.mode, resume=args.resume, continue_last=args.continue_last,
                       prompt=args.prompt, persona=not args.plain, thinking_display=args.thinking,
-                      log_path=args.log, colour=args.colour)
+                      log_path=args.log, colour=args.colour, system_prompt=args.system_prompt,
+                      name=args.name, session_id=args.session_id,
+                      disallowed_tools=(args.disallowed_tools or "").replace(",", " ").split(),
+                      unattended=args.unattended)
     tty = sys.stdout.isatty()
     old_title = console_title() if tty else None
     if old_title is not None:

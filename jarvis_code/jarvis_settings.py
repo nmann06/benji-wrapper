@@ -22,6 +22,7 @@ from rich.text import Text
 from textual.screen import Screen
 
 from . import theme
+from .engine import reap
 from .panels import Panel, dim
 from .widgets import Splash
 
@@ -53,8 +54,10 @@ async def run(*args, timeout=30):
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
-        proc.kill()
         raise RuntimeError("Jarvis took too long to answer") from None
+    finally:
+        if proc.returncode is None:  # timed out, or cancelled
+            await reap(proc)
     try:
         data = json.loads(out.decode(errors="replace").strip().splitlines()[-1])
     except (ValueError, IndexError):

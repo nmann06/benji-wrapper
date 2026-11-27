@@ -111,3 +111,35 @@ async def test_files_offered_after_an_at(tmp_path):
     assert index.search("tim") == ["jarvis/timers.py"]
     assert index.search("jarvis/")[:1] == ["jarvis/"]
     assert "notes.md" in index.search("")
+
+
+def rows_of(renderable, width):
+    return plain(renderable, width).rstrip("\n").split("\n")
+
+
+def test_folded_output_is_bounded_in_rows_at_any_width():
+    one_line = "x" * 10_000
+    many = "\n".join(f"row {i} " + "y" * 150 for i in range(300))
+    for width in (30, 80, 200):
+        for text in (one_line, many):
+            for name in ("mcp__claude_ai_Jarvis__onq_read_content", "mcp__jarvis__anything"):
+                out = rows_of(tools.result(name, {}, [{"type": "text", "text": text}], [{"type": "text"}], False, "/"),
+                              width)
+                assert len(out) <= tools.COLLAPSED_LINES + 2  # the hint may wrap when narrow
+                assert "(ctrl+o to" in " ".join(out[-2:]) and "expand)" in " ".join(out[-2:])
+        # ctrl+o shows more, bounded, and the hint is gone
+        full = rows_of(tools.result("mcp__jarvis__x", {}, one_line, None, False, "/", verbose=True), width)
+        assert len(full) > tools.COLLAPSED_LINES + 2 and len(full) <= tools.EXPANDED_LINES + 2
+        assert "(ctrl+o" not in " ".join(full[-2:])
+
+
+def test_short_output_is_not_folded_and_errors_stay_red_and_folded():
+    assert "(ctrl+o" not in plain(tools.result("mcp__jarvis__x", {}, "a\nb", None, False, "/"))
+    err = tools.result("mcp__jarvis__x", {}, "boom " + "z" * 5000, None, True, "/")
+    assert len(rows_of(err, 60)) <= tools.COLLAPSED_LINES + 2 and "boom" in plain(err, 60)
+
+
+def test_shell_output_and_notices_fold_by_rows_too():
+    out = "q" * 10_000
+    assert len(rows_of(tools.result("Bash", {"command": "c"}, out, {"stdout": out}, False, "/", verbose=False) or "", 80)) <= 1
+    assert len(rows_of(tools.block(tools.plain_lines(out, False)), 40)) <= tools.COLLAPSED_LINES + 2

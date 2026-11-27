@@ -14,6 +14,8 @@ import re
 import time
 from dataclasses import dataclass
 
+from .budget import without_context
+
 CLAUDE_DIR = os.path.expanduser("~/.claude")
 PROJECTS = os.path.join(CLAUDE_DIR, "projects")
 HISTORY = os.path.join(CLAUDE_DIR, "history.jsonl")
@@ -52,6 +54,7 @@ def prompt_text(message):
         content = "\n".join(texts)
     if not isinstance(content, str) or not content.strip():
         return None
+    content = without_context(content)  # /budget's line for Jarvis, sent along with the prompt
     if content.lstrip().startswith(NOT_A_PROMPT):
         return None
     return content.strip()
@@ -161,12 +164,14 @@ def saved_title(path):
     return title
 
 
-def add_title(path, session_id, title):
-    """Give the conversation a title the way Claude Code does (an ai-title record), so /resume
-    here and in plain Claude Code shows it. Headless Claude Code doesn't write one itself."""
+def add_title(path, session_id, title, custom=False):
+    """Give the conversation a title the way Claude Code does (an ai-title record, or a
+    custom-title one as /rename writes for a name chosen for it), so /resume here and in plain
+    Claude Code shows it. Headless Claude Code doesn't write one itself."""
+    record = ({"type": "custom-title", "customTitle": title} if custom
+              else {"type": "ai-title", "aiTitle": title})
     with open(path, "a") as f:
-        f.write(json.dumps({"type": "ai-title", "aiTitle": title, "sessionId": session_id},
-                           separators=(",", ":")) + "\n")
+        f.write(json.dumps({**record, "sessionId": session_id}, separators=(",", ":")) + "\n")
 
 
 def find_session(cwd, session_id):

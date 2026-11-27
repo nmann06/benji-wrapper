@@ -13,6 +13,7 @@ Everything here returns Rich renderables and is pure, so it can be tested on its
 import json
 import os
 
+from rich.cells import cell_len
 from rich.console import Group
 from rich.syntax import Syntax
 from rich.table import Table
@@ -29,8 +30,8 @@ RUNNING_COMMAND = 3      # rows of a Bash command shown while it runs; one row o
 HOME = os.path.expanduser("~")
 
 # Bookkeeping Claude Code doesn't show as tool calls: the task list (drawn under the spinner)
-# and loading deferred tools. ctrl+o shows them.
-QUIET_TOOLS = {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch"}
+# and loading deferred tools, and the line Jarvis speaks (spoken.py). ctrl+o shows them.
+QUIET_TOOLS = {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch", "mcp__window__say"}
 
 
 def short_path(path, cwd):
@@ -157,13 +158,34 @@ def more(n):
     return Text(f"… +{n} line{'s' if n != 1 else ''} (ctrl+o to expand)", style=theme.DIM)
 
 
+class Folded:
+    """Lines of output, cut to a number of screen rows (not source lines): one 10k-character
+    line wraps to as many rows as the width makes of it, so the cut is made after wrapping."""
+
+    def __init__(self, text, verbose, style="", limit=COLLAPSED_LINES):
+        self.lines = str(text).rstrip("\n").split("\n")
+        self.verbose, self.style = verbose, style
+        self.limit = EXPANDED_LINES if verbose else limit
+
+    def __rich_console__(self, console, options):
+        width = max(8, options.max_width)
+        rows, left = [], 0
+        for line in self.lines:
+            line = line.expandtabs(4)
+            if len(rows) >= self.limit:
+                left += max(1, -(-cell_len(line) // width))
+                continue
+            wrapped = Text(line, style=self.style).wrap(console, width)
+            room = self.limit - len(rows)
+            rows += wrapped[:room]
+            left += max(0, len(wrapped) - room)
+        yield from rows
+        if left:
+            yield Text(f"… +{left} line{'s' if left != 1 else ''}", style=theme.DIM) if self.verbose else more(left)
+
+
 def plain_lines(text, verbose, style="", limit=COLLAPSED_LINES):
-    lines = str(text).rstrip("\n").split("\n") if str(text).strip() else []
-    shown = lines[:EXPANDED_LINES if verbose else limit]
-    rows = [Text(line.expandtabs(4), style=style) for line in shown]
-    if len(lines) > len(shown):
-        rows.append(more(len(lines) - len(shown)))
-    return rows
+    return [Folded(text, verbose, style, limit)] if str(text).strip() else []
 
 
 def content_text(content):

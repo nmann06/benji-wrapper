@@ -53,6 +53,28 @@ def clean_environment():
     return {k: v for k, v in os.environ.items() if k not in SESSION_VARS}
 
 
+async def reap(proc):
+    """Kill proc if it's still running, and wait for it. A process left unwaited keeps its
+    transport open, and when the loop closes Python prints "Exception ignored in
+    BaseSubprocessTransport.__del__ ... Event loop is closed" on the way out."""
+    if proc.returncode is None:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+    await proc.wait()
+
+
+def dies_with_parent(argv):
+    """argv, run so it gets SIGTERM when this process ends, however it ends (Linux). Claude Code
+    has a session of its own (DETACHED), so a closed terminal doesn't reach it, and mid-turn it
+    doesn't notice stdin closing: it went on working and using the plan after its window died."""
+    setpriv = shutil.which("setpriv") if os.path.exists("/proc/self") else None
+    if setpriv and shutil.which(argv[0]):  # not found: let starting it say so
+        return [setpriv, "--pdeathsig", "TERM", "--", *argv]
+    return argv
+
+
 def usage_limit(msg):
     """An assistant message that is Claude Code saying the plan's usage limit stopped the turn:
     its rate_limit_info (resetsAt, when it says), or None if it isn't one. Claude Code doesn't
@@ -78,7 +100,8 @@ class Engine:
     def __init__(self, cwd, on_message, on_permission, *, model=None, effort=None,
                  permission_mode=None, resume=None, continue_last=False, fork=False,
                  append_system_prompt=None, thinking_display="summarized", add_dirs=(),
-                 sdk_mcp_servers=(), on_mcp=None, env=None, command=None, log_path=None):
+                 sdk_mcp_servers=(), on_mcp=None, env=None, command=None, log_path=None,
+                 session_id=None, name=None, disallowed_tools=()):
         self.cwd = cwd
         self.on_message = on_message
         self.on_permission = on_permission
@@ -87,6 +110,8 @@ class Engine:
         self.append_system_prompt = append_system_prompt
         self.thinking_display = thinking_display
         self.add_dirs = list(add_dirs)
+        self.session_id, self.name = session_id, name  # for a new conversation only
+        self.disallowed_tools = list(disallowed_tools)
         self.sdk_mcp_servers = list(sdk_mcp_servers)
         self.on_mcp = on_mcp
         self.env = dict(env or {})  # more variables for it (JARVIS_WINDOW, for its hooks)
@@ -118,6 +143,13 @@ class Engine:
             argv.append("--continue")
         if self.fork and (self.resume or self.continue_last):
             argv.append("--fork-session")
+        if not (self.resume or self.continue_last):
+            if self.session_id:
+                argv += ["--session-id", self.session_id]
+            if self.name:
+                argv += ["--name", self.name]
+        if self.disallowed_tools:
+            argv += ["--disallowedTools", ",".join(self.disallowed_tools)]
         for path in self.add_dirs:
             argv += ["--add-dir", path]
         return argv
@@ -131,7 +163,7 @@ class Engine:
     async def start(self):
         """Start Claude Code and complete the handshake; returns what it reported about itself."""
         self.proc = await asyncio.create_subprocess_exec(
-            *self.argv(), cwd=self.cwd, env=self.environment(), limit=LINE_LIMIT,
+            *dies_with_parent(self.argv()), cwd=self.cwd, env=self.environment(), limit=LINE_LIMIT,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, **DETACHED)
         self._tasks = [asyncio.create_task(self._read()), asyncio.create_task(self._read_stderr())]
@@ -205,7 +237,7 @@ class Engine:
                 try:
                     await asyncio.wait_for(self.proc.wait(), 3)
                 except asyncio.TimeoutError:
-                    self.proc.kill()
+                    await reap(self.proc)
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)

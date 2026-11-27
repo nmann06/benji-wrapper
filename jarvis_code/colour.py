@@ -17,8 +17,11 @@ MIN_SATURATION = 0.06  # greys stay grey
 
 # name: the hue Jarvis's blue becomes, or None for grey. In the order /colour lists them.
 COLOURS = {"blue": BLUE, "cyan": 188, "teal": 168, "green": 135, "yellow": 52, "orange": 30,
-           "red": 2, "pink": 330, "purple": 275, "grey": None}
-ALIASES = {"gray": "grey", "default": "blue"}
+           "red": 2, "pink": 330, "purple": 275, "dark-purple": 272, "grey": None}
+# Lightness scaled by this for the vivid colours (accents, the letters), less for greyish ones, so
+# hints and labels stay readable on a dark terminal.
+DARKER = {"dark-purple": 0.75}
+ALIASES = {"gray": "grey", "default": "blue", "darkpurple": "dark-purple"}
 DEFAULT = "blue"
 
 SGR = re.compile(r"\x1b\[([0-9;]*)m")
@@ -28,7 +31,8 @@ CUBE = [0, 95, 135, 175, 215, 255]  # the 256-colour palette's 6x6x6 cube levels
 
 def name_of(name):
     """A colour's name as COLOURS has it, or None if there's no such colour."""
-    name = ALIASES.get((name or "").strip().lower(), (name or "").strip().lower())
+    name = "-".join((name or "").lower().replace("_", " ").split())  # "Dark purple" -> dark-purple
+    name = ALIASES.get(name, name)
     return name if name in COLOURS else None
 
 
@@ -45,6 +49,7 @@ def recolour(rgb, name):
         s = 0.0
     else:
         h = (h + (target - BLUE) / 360) % 1.0
+    l *= 1 - (1 - DARKER.get(name, 1.0)) * s
     return tuple(round(c * 255) for c in colorsys.hls_to_rgb(h, l, s))
 
 

@@ -4,6 +4,8 @@ matched the forgiving way Claude Code matches them."""
 import asyncio
 import os
 
+from .engine import reap
+
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache",
              ".pytest_cache", ".cache", "dist", "build", ".idea", ".tox"}
 MAX_FILES = 20000
@@ -33,9 +35,15 @@ class FileIndex:
             proc = await asyncio.create_subprocess_exec(
                 "git", "ls-files", "--cached", "--others", "--exclude-standard",
                 cwd=self.cwd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-            out, _ = await asyncio.wait_for(proc.communicate(), 5)
-        except (OSError, asyncio.TimeoutError):
+        except OSError:
             return None
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), 5)
+        except asyncio.TimeoutError:
+            return None
+        finally:
+            if proc.returncode is None:  # timed out, or cancelled
+                await reap(proc)
         if proc.returncode != 0:
             return None
         return [p for p in out.decode(errors="replace").splitlines() if p][:MAX_FILES]

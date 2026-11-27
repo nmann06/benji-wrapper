@@ -33,11 +33,11 @@ from textual.containers import Vertical
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
-from . import persona, runs, sessions, theme, tools
+from . import persona, runs, sessions, spoken, theme, tools
 from .engine import Engine, EngineError, usage_limit
 from .panels import strftime
 from .widgets import (AssistantEntry, DoneEntry, NoticeEntry, Spinner, ThinkingEntry, ToolEntry,
-                      Transcript, UserEntry, elapsed, notice)
+                      Transcript, UserEntry, elapsed, notice, repoint)
 
 SERVER = "manager"   # the MCP server's name: its tools are mcp__manager__*
 AUTO_SERVER = "window"  # outside manager mode: the one tool for Jarvis to turn it on (mcp__window__*)
@@ -45,7 +45,9 @@ AUTO_SERVER = "window"  # outside manager mode: the one tool for Jarvis to turn 
 # at most this many times in a row (a limit that's still there when it says it reset). The
 # window's own turns and its threads' turns alike.
 KEEP_GOING_PROMPT = "The usage limit has reset. Carry on with what you were doing."
+CARRY_ON_PROMPT = "Carry on with what you were doing."  # the owner went past a /stop-at stop themselves
 KEEP_GOING_TRIES = 3
+HOLD_GRACE = 10      # seconds for a stopped turn to say it ended (one that never began doesn't)
 THREAD_LIMIT = 8     # threads working at once, at every level (/manager-thread-limit changes it)
 MAX_DEPTH = 2        # the coordinator's threads are 1 down; a manager thread's are 2, and can't manage
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]  # as app.EFFORT_LEVELS
@@ -94,7 +96,10 @@ concise summary of what was done.
 you don't need to pass it on.
 - A manager thread sends you a <thread-update> each time it ends a turn, which can be while \
 its own threads are still working (the update says so); its final report comes once they're \
-done. Message the manager about its threads rather than them directly."""
+done. Message the manager about its threads rather than them directly.
+- The owner may give a task a budget (/budget): a share of their 5-hour plan window for your turns \
+and every thread's together. A <budget> line with their messages and thread updates says how much \
+is left; when it runs out, the window stops you and every thread, so plan to finish within it."""
 
 WORKER_PROMPT = """# Worker thread
 You are a worker in project manager mode: the coordinating Jarvis started this thread \
@@ -241,6 +246,10 @@ class Thread:
         self.limit = None         # its turn hit the usage limit: rate_limit_info (resetsAt, if it said)
         self.resumes = None       # paused: when it carries on (epoch seconds), /keepitgoin
         self.kept_going = 0       # times in a row it has carried on after the limit
+        self.held_until = None    # stopped at a /stop-at threshold: the reset it waits for (0 if not known)
+        self.held_for = False     # and whether its manager was waiting on that turn (or the one paused)
+        self.held_texts = []      # messages taken back out of its queue then, sent again when it carries on
+        self.held_task = False    # held_texts has its task: it never began, so it starts with that alone
         self.tools = {}           # tool_use_id -> ToolEntry, as in the window (app.py)
         self.runs = runs.Runs()   # tool calls one after another, folded to one line
         self.agent_of = {}
@@ -254,6 +263,7 @@ class Thread:
         self.launching = asyncio.Lock()
         self.drawing = asyncio.Lock()
         self.view = ThreadView(self)
+        self.view.transcript.on_revive = lambda old, new: repoint(old, new, self.tools, self.agent_of)
 
     @property
     def look(self):
@@ -291,6 +301,13 @@ class Thread:
 
     async def start(self, prompt):
         if await self.launch():
+            if self.app.halted:  # stopped while it started
+                self.status, self.ended = "stopped", time.monotonic()
+                self.changed()
+                return
+            if self.app.hold_work():  # at a /stop-at threshold: its task waits for the reset
+                self.park(self.app.plan_stop["resets"], prompt, task=True)
+                return
             await self.send(prompt, from_coordinator=True)
 
     async def launch(self):
@@ -302,13 +319,14 @@ class Thread:
         prompt_text = (persona.PERSONA + "\n\n" if app.options.persona else "") + WORKER_PROMPT.format(title=self.title)
         if self.is_manager:
             prompt_text += "\n\n" + SUB_MANAGER_PROMPT
+        if app.says():
+            prompt_text += "\n\n" + spoken.PROMPT
         self.engine = Engine(self.cwd, self.on_message, lambda rid, req: self.permissions.put_nowait((rid, req)),
                              model=self.model or app.model_override, effort=self.effort or app.effort_override,
                              permission_mode=mode if mode != "default" else None, resume=self.session,
                              append_system_prompt=prompt_text, thinking_display=app.options.thinking_display,
-                             sdk_mcp_servers=[SERVER] if self.is_manager else (),
-                             on_mcp=(lambda server, message: self.manager.handle_mcp(server, message, self))
-                             if self.is_manager else None,
+                             sdk_mcp_servers=([SERVER] if self.is_manager else []) + ([AUTO_SERVER] if app.says() else []),
+                             on_mcp=self.handle_mcp if self.is_manager or app.says() else None,
                              env={"JARVIS_WINDOW": app.window_id},
                              command=app.options.engine_command, log_path=log)
         self.mode = mode
@@ -318,6 +336,12 @@ class Thread:
             await self.fail(f"Couldn't start Claude Code: {e}")
             return False
         return True
+
+    async def handle_mcp(self, server, message):
+        """Its Claude Code's MCP messages: the manager's tools (a manager thread), say (any thread)."""
+        if server == AUTO_SERVER:
+            return await self.app.handle_window_mcp(server, message, self)
+        return await self.manager.handle_mcp(server, message, self)
 
     def restore(self, saved):
         """Back as it was saved: finished, or stopped if the window closed on its turn."""
@@ -360,7 +384,7 @@ class Thread:
                     entry.mark("done")
         finally:
             batch, self.batch = self.batch, None
-        await self.view.transcript.mount_all(batch)
+        await self.view.transcript.add_entries(batch)
         self.view.transcript.scroll_end(animate=False)
 
     async def send(self, text, from_coordinator=False, update=False):
@@ -373,8 +397,14 @@ class Thread:
                     raise EngineError(f"thread {self.number} couldn't start again")
         if self.engine is None or not self.engine.running:
             raise EngineError(f"thread {self.number} isn't running")
+        if self.app.hold_work():  # the stop came while it was on its way (what you send lifts it first)
+            self.park(self.app.plan_stop["resets"], text, for_coordinator=from_coordinator)
+            return
+        if self.held_texts and self.status == "paused":  # messaged while held: what it held goes first
+            text, self.held_texts, self.held_task = "\n\n".join(self.held_texts + [text]), [], False
         if not self.busy or self.status == "starting":
             self.status, self.turn_started, self.interrupting = "working", time.monotonic(), False
+            self.resumes = self.held_until = None  # a turn of its own now, not one waiting on a reset
             self.for_coordinator = from_coordinator
             self.view.spinner.start()
         else:
@@ -461,6 +491,81 @@ class Thread:
             pass
         return True
 
+    async def halt(self):
+        """The task's budget is used up: stop its turn with what waits behind it in its queue,
+        or (paused) don't carry on after the usage limit. Its manager hears as for a stop."""
+        if self.status == "paused":
+            self.status, self.resumes, self.ended, self.held_until = "stopped", None, time.monotonic(), None
+            await self.add(NoticeEntry(notice("Stopped: the task's budget is used up."), attached=False))
+            self.changed()
+            self.manager.save()
+            return
+        for message_uuid in list(self.waiting):
+            try:
+                if self.engine is not None and await self.engine.cancel_queued(message_uuid):
+                    self.waiting.pop(message_uuid, None)
+                    self.updates.discard(message_uuid)
+            except EngineError:
+                pass
+        await self.stop()
+
+    async def hold(self, resets):
+        """The plan reached a /stop-at threshold: stop its turn, keeping what waits behind it in
+        its queue for when it carries on at the reset (app.plan_stop_over)."""
+        for message_uuid in list(self.waiting):
+            try:
+                if self.engine is not None and await self.engine.cancel_queued(message_uuid):
+                    self.held_texts.append(self.waiting.pop(message_uuid))
+                    self.updates.discard(message_uuid)
+            except EngineError:
+                pass
+        self.held_until = resets or 0
+        if await self.stop():
+            self.app.set_timer(HOLD_GRACE, self.held_through)
+        else:
+            self.held_until = None
+
+    def held_through(self):
+        """Stopped at a threshold before its turn began, it gets no result: it waits all the same."""
+        if self.status == "working" and self.interrupting and self.held_until is not None and self.app.plan_stop:
+            self.status, self.resumes, self.held_for = "paused", self.held_until, self.for_coordinator
+            self.ended = time.monotonic()
+            self.view.spinner.stop()
+            self.changed()
+            self.manager.save()
+
+    def turn_began(self):
+        """A reply began. Claude Code can start a turn by itself (a background task finished), and
+        one can slip in as a /stop-at stop comes."""
+        if not self.busy:
+            if self.status == "paused":
+                self.for_coordinator = self.for_coordinator or self.held_for
+            self.status, self.turn_started = "working", time.monotonic()
+            self.interrupting = False
+            self.changed()
+        stop = self.app.plan_stop
+        if stop is not None:
+            self.held_until = self.held_until or stop["resets"] or 0
+            self.app.run_worker(self.stop(), group="plan-stop")
+
+    def park(self, resets, text=None, task=False, for_coordinator=True):
+        """The plan is at a /stop-at threshold and this thread isn't working: it waits for the
+        reset as a stopped one does (app.carry_on_held), with text, if any (its task, or one of
+        its threads' updates), sent then instead of starting a turn now. Paused for the usage
+        limit, it waits for the stop's reset too."""
+        if text:
+            self.held_texts.append(text)
+            self.held_task = self.held_task or task
+        if self.status == "working":
+            return  # its turn is being stopped (hold): text goes with the rest when it carries on
+        if self.status != "paused":
+            self.status, self.resumes, self.held_for = "paused", resets or 0, for_coordinator
+            self.ended = self.ended or time.monotonic()
+        if self.held_until is None:
+            self.held_until = resets or 0
+        self.changed()
+        self.manager.save()
+
     async def close(self):
         self.closing = True
         if self.dialog is not None:
@@ -487,18 +592,22 @@ class Thread:
         if self.kept_going >= KEEP_GOING_TRIES:
             return False
         coordinator, self.for_coordinator = self.for_coordinator, False
-        self.status, self.resumes = "paused", resets
+        self.status, self.resumes, self.held_for = "paused", resets, coordinator
         self.app.alarm(f"thread-{self.number}", resets, lambda: self.app.run_worker(
             self.carry_on(resets, coordinator), group=f"thread-{self.number}"))
         return True
 
-    async def carry_on(self, resets, for_coordinator):
+    async def carry_on(self, resets, for_coordinator, counted=True, prompt=KEEP_GOING_PROMPT):
         """The limit that paused it has reset: on with its task, as if its manager had asked
-        (when its manager had), so the manager hears how it went."""
+        (when its manager had), so the manager hears how it went. counted: toward
+        KEEP_GOING_TRIES (a /stop-at stop isn't a limit that might still be there)."""
         if self.status != "paused" or self.resumes != resets or self.closing or self.manager.closed:
             return  # messaged in the meantime, or gone
-        self.resumes = None
-        if not self.app.keep_going:  # /keepitgoin turned off while it waited
+        if self.app.hold_work():  # the usage limit reset during a /stop-at stop: it waits for that
+            self.park(self.app.plan_stop["resets"])
+            return
+        self.resumes = self.held_until = None
+        if not self.app.keep_going and prompt == KEEP_GOING_PROMPT:  # /keepitgoin turned off while it waited
             self.status, self.for_coordinator = "error", False
             text = "The usage limit has reset, but /keepitgoin is off, so it's waiting to be messaged."
             await self.add(NoticeEntry(notice(text), attached=False))
@@ -507,9 +616,11 @@ class Thread:
             if for_coordinator:
                 self.manager.report(self, f"{self.reply}\n\n{text}".strip())
             return
-        self.kept_going += 1
+        self.kept_going += counted
+        held, self.held_texts = self.held_texts, []
+        task, self.held_task = self.held_task, False
         try:
-            await self.send(KEEP_GOING_PROMPT, from_coordinator=for_coordinator)
+            await self.send("\n\n".join(held if task else held + [prompt]), from_coordinator=for_coordinator)
         except EngineError as e:
             self.for_coordinator = for_coordinator
             await self.fail(f"Couldn't carry on after the usage limit: {e}")
@@ -519,15 +630,18 @@ class Thread:
         if self.batch is not None:
             self.batch.append(widget)
         else:
-            await self.view.transcript.mount(widget)
+            await self.view.transcript.add_entry(widget)
         return widget
 
     # Messages from its Claude Code --------------------------------------------------------------
 
     async def on_message(self, msg):
+        self.app.watch_engine(self.engine, msg)  # the budget and /stop-at count every thread's
         kind = msg.get("type")
         try:
             if kind == "stream_event":
+                if (msg.get("event") or {}).get("type") == "message_start" and not msg.get("parent_tool_use_id"):
+                    self.turn_began()
                 self.on_stream(msg)
             elif kind == "assistant":
                 await self.on_assistant(msg)
@@ -655,6 +769,16 @@ class Thread:
         self.ended, self.activity = time.monotonic(), ""
         self.reply = msg.get("result") if isinstance(msg.get("result"), str) else ""
         limit, self.limit = self.limit, None
+        if self.held_until is not None and (self.interrupting or self.status == "paused"):  # a /stop-at stop: on again at the reset
+            self.status, self.resumes, self.interrupting = "paused", self.held_until, False
+            self.held_for, self.for_coordinator = self.for_coordinator or self.held_for, False
+            when = f" · carries on by itself at {clock(self.resumes)} (/keepitgoin)" \
+                if self.app.keep_going and self.resumes else ""
+            await self.add(NoticeEntry(notice(f"Stopped at the plan's /stop-at threshold{when}"), attached=False))
+            self.session = msg.get("session_id") or self.session
+            self.changed()
+            self.manager.save()
+            return
         if self.interrupting:
             self.status = "stopped"
             await self.add(NoticeEntry(tools.interrupted()))
@@ -731,6 +855,7 @@ class Thread:
         word = theme.THREAD_LOOK[self.look][2]
         since = elapsed((self.ended or time.monotonic()) - self.turn_started)
         about = self.activity if self.status == "working" else \
+            "stopped at the plan's /stop-at threshold until it resets" if self.held_until is not None else \
             f"usage limit: carries on by itself at {clock(self.resumes)}" if self.status == "paused" else ""
         line = f"{self.number}. {self.title}: {word} ({since})" + (f", {about}" if about else "")
         if self.setup():
@@ -812,6 +937,12 @@ class Manager:
     async def call(self, name, args, asker=None):
         """Run one of the tools for the coordinator or (asker) a manager thread: (what it says
         back, whether it failed). The coordinator sees every thread; a manager thread, its own."""
+        if self.app.halted and name in ("start_thread", "message_thread"):
+            return "The task's budget is used up: nothing more starts until the owner sends something.", True
+        if name in ("start_thread", "message_thread") and self.app.hold_work():
+            return "The plan reached its /stop-at threshold: nothing more starts until it resets.", True
+        if name in ("start_thread", "message_thread"):  # work is handed out: no "finished" line for this turn
+            spoken.clear(asker.session if asker is not None else self.app.session_id)
         if name == "start_thread":
             problem = check_setup(args)
             if problem:
@@ -878,6 +1009,8 @@ class Manager:
         """Tell its manager (the coordinator, or the thread that started it) how a thread's turn ended."""
         if thread.closing:  # stopped with the rest (/clear, /manager off): nobody's waiting to hear
             return
+        if self.app.halted and thread.parent is not None:  # the budget stopped its manager too
+            return
         if len(body) > REPORT_LIMIT:
             body = body[:REPORT_LIMIT] + f"\n… (cut short: read_thread({thread.number}) has all of it)"
         working = [t.number for t in thread.children if t.busy]
@@ -888,6 +1021,8 @@ class Manager:
                 f"{body.strip()}{still}\n</thread-update>")
         if thread.parent is None:
             self.app.run_worker(self.app.send_update(text), group="thread-updates")
+        elif self.app.hold_work():  # at a /stop-at threshold: its manager hears when it carries on
+            thread.parent.park(self.app.plan_stop["resets"], text)
         else:
             self.app.run_worker(self.update_parent(thread.parent, text), group="thread-updates")
 
@@ -1103,6 +1238,8 @@ class ThreadView(Vertical):
             except EngineError as e:
                 self.app.footer.flash(str(e), 3)
             return
+        self.app.halted = False  # you've sent something: things may carry on by themselves again
+        await self.app.go_past_stops()
         try:
             await self.thread.send(text)
         except EngineError as e:

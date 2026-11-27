@@ -12,11 +12,12 @@ import time
 import pytest
 from rich.console import Console
 
+from textual import events
 from textual.widget import Widget
 
 from jarvis_code import app as app_module, sessions, theme
 from jarvis_code.app import JarvisApp, Options
-from jarvis_code.widgets import (AssistantEntry, NoticeEntry, Picker, SessionsPage, Splash, ThinkingEntry,
+from jarvis_code.widgets import (AssistantEntry, NoticeEntry, Picker, PromptInput, SessionsPage, Splash, ThinkingEntry,
                                  ToolEntry, UnqueueButton, UserEntry, clock)
 
 FAKE = [sys.executable, os.path.join(os.path.dirname(__file__), "fake_claude.py")]
@@ -670,6 +671,34 @@ async def test_computer_says_where_the_window_runs(home):
         assert any(platform.node() in text_of(n.renderable) for n in entries(app, NoticeEntry))
 
 
+async def test_tmux_outside_tmux_says_why(home, monkeypatch):
+    for var in ("TMUX", "JARVIS_TMUX", "SSH_CONNECTION", "SSH_TTY", "JARVIS_NO_TMUX"):
+        monkeypatch.delenv(var, raising=False)
+    app = make(home)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await send(pilot, "/tmux")
+        await until(pilot, lambda: any("isn't over ssh" in text_of(n.renderable) for n in entries(app, NoticeEntry)))
+
+
+async def test_tmux_detaches_its_session(home, monkeypatch):
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/jarvis,4242,0")
+    monkeypatch.setenv("JARVIS_TMUX", "jarvis-3")
+    monkeypatch.setattr(app_module.detach, "hint", lambda exclude=None: None)
+    ran = home / "tmux-args"
+    fake = home / "tmux"
+    fake.write_text(f'#!/bin/sh\necho "$@" > {ran}\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{home}:{os.environ['PATH']}")
+    app = make(home)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await send(pilot, "/tmux")
+        await until(pilot, lambda: ran.exists())
+        assert ran.read_text().split() == ["-L", "jarvis", "detach-client", "-s", "=jarvis-3"]
+        assert any("type jarvis attach" in " ".join(text_of(n.renderable).split()) for n in entries(app, NoticeEntry))
+
+
 async def test_resume_shows_saved_conversation(home):
     cwd = str(home)
     folder = home / "projects" / sessions.project_dir(cwd).split("/")[-1]
@@ -842,7 +871,7 @@ async def test_a_manager_conversation_reopens_with_its_threads(home):
                     and app.manager is not None and len(app.manager.threads) == 2)
         assert app.manager_pane.display and app.session_id == coordinator
         init = [m for m in sent(home) if (m.get("request") or {}).get("subtype") == "initialize"]
-        assert init[-1]["request"].get("sdkMcpServers") == ["manager"]
+        assert (init[-1]["request"].get("sdkMcpServers") or [None])[0] == "manager"
         one, two = app.manager.threads
         assert (one.title, one.look, two.title, two.look) == ("Say hello", "done", "Edit the notes", "stopped")
         assert one.engine is None and two.engine is None  # nothing runs until a thread is messaged
@@ -1403,7 +1432,7 @@ async def test_manager_hands_the_work_to_threads(home):
         assert (one.title, two.title) == ("Say hello", "Edit the notes")
         # The coordinator runs with the window's MCP server, its tools always loaded.
         init = [m for m in sent(home) if (m.get("request") or {}).get("subtype") == "initialize"]
-        assert any(m["request"].get("sdkMcpServers") == ["manager"] for m in init)
+        assert any((m["request"].get("sdkMcpServers") or [None])[0] == "manager" for m in init)
         replies_to_mcp = [((m.get("response") or {}).get("response") or {}).get("mcp_response") for m in sent(home)]
         listed = [r["result"]["tools"] for r in replies_to_mcp if r and isinstance(r["result"].get("tools"), list)
                   and r["result"]["tools"][0]["name"] == "start_thread"]  # not the window's manager_mode, from before
@@ -1465,9 +1494,10 @@ async def test_a_manager_thread_runs_threads_of_its_own(home):
         rows = app.manager_pane.list.render().renderables
         assert rows[0].plain.startswith("  ") and "1. Backend ⧉" in rows[0].plain
         assert "    ○ 2. Say hello" in rows[2].plain or "    ✔ 2. Say hello" in rows[2].plain
-        # Thread 2's news goes to its manager, not the coordinator; the manager's goes up.
+        # Thread 2's news goes to its manager, not the coordinator; the manager's goes up. (It
+        # goes up once or twice: thread 2 can finish before the manager's first turn has ended.)
         await until(pilot, lambda: one.look == "done" and two.look == "attention" and not boss.busy
-                    and not app.busy and replies(app).count("Noted.") >= 2)
+                    and "Noted." in thread_replies(boss) and not app.busy and "Noted." in replies(app))
         assert "Noted." in thread_replies(boss)
         boss_notices = [text_of(e.renderable) for e in boss.view.transcript.children
                         if isinstance(e, NoticeEntry) and not isinstance(e.renderable, Widget)]
@@ -1506,7 +1536,7 @@ async def test_manager_typed_in_a_thread_and_the_thread_limit(home):
         await pilot.press("enter")
         # Thread 1 starts again as a manager and hands out its task, up to the limit of 3 working.
         await until(pilot, lambda: one.is_manager and len(app.manager.threads) == 3 and not one.busy)
-        assert one.engine.sdk_mcp_servers == ["manager"]
+        assert one.engine.sdk_mcp_servers == ["manager", "window"]
         argv = [m["argv"] for m in sent(home) if "argv" in m][-2]
         assert argv[argv.index("--resume") + 1] == session  # the same conversation, now with the tools
         assert app.manager.threads[2].parent is one
@@ -1520,7 +1550,7 @@ async def test_manager_typed_in_a_thread_and_the_thread_limit(home):
         three.view.entry.value = "/manager"
         await pilot.press("enter")
         await pilot.pause(0.3)
-        assert not three.is_manager and three.engine.sdk_mcp_servers == []
+        assert not three.is_manager and three.engine.sdk_mcp_servers == ["window"]
         app.manager_pane.back_to_list(focus=False)
         app.prompt.focus()
         await send(pilot, "/manager-thread-limit default")
@@ -1682,11 +1712,576 @@ async def test_manager_auto_off_leaves_it_to_you(home):
         await send(pilot, "/manager auto off")
         await until(pilot, lambda: not app.auto_manager and app.engine_state == "running")
         assert app_module.load_setting("manager_auto", None) is False
-        await until(pilot, lambda: "sdkMcpServers" not in [m for m in sent(home)
-                    if (m.get("request") or {}).get("subtype") == "initialize"][-1]["request"])
+        await until(pilot, lambda: app.engine_state == "running" and len([m for m in sent(home)
+                    if (m.get("request") or {}).get("subtype") == "initialize"]) >= 2)
+        assert "manager_mode" not in {t["name"] for t in app.window_tools()}
         await send(pilot, "here's a big job")
         await until(pilot, lambda: not app.busy and replies(app))
         assert app.manager is None
         await send(pilot, "/manager auto")  # toggles
         await until(pilot, lambda: app.auto_manager)
         assert app_module.load_setting("manager_auto", None) is None
+
+
+def cheap_plan(home):
+    """A 5-hour window that $0.001 of API-priced tokens is 1% of: one of fake_claude's costly
+    calls (10k Haiku input tokens) each."""
+    (home / "jarvis-window.json").write_text(json.dumps({"budget_rate": {"dollars": 0.001, "percent": 1}}))
+
+
+def notices(app):
+    return [text_of(e.renderable) for e in entries(app, NoticeEntry) if not isinstance(e.renderable, Widget)]
+
+
+async def test_budget_stops_jarvis_once_the_task_has_used_it(home):
+    cheap_plan(home)
+    app = make(home)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await ready(pilot)
+        await send(pilot, "/budget")
+        await until(pilot, lambda: any("No budget set" in n for n in notices(app)))
+        assert "~$0.001 of them per 1% of the 5-hour window (as set in the window's settings)" in app.budget_status()
+        await send(pilot, "/budget 5%")
+        await until(pilot, lambda: "budget 0% of 5%" in app.footer.right)
+        await send(pilot, "costly")
+        await until(pilot, lambda: any(m.get("type") == "user" for m in sent(home)))
+        sent_prompt = [m["message"]["content"] for m in sent(home) if m.get("type") == "user"][-1]
+        assert sent_prompt.startswith("<budget>This task has a budget of 5%") and sent_prompt.endswith("costly")
+        assert [e.text for e in entries(app, UserEntry)][-1] == "costly"  # shown as typed
+        await until(pilot, lambda: any("Budget reached: used ~" in n for n in notices(app)))
+        await until(pilot, lambda: not app.busy)
+        assert any((m.get("request") or {}).get("subtype") == "interrupt" for m in sent(home))
+        reached = next(n for n in notices(app) if "Budget reached" in n)
+        assert "of the 5-hour window (the budget was 5%)" in reached and "Stopping Jarvis" in reached
+        # Each costly call is 1%: it stops on the call that reaches 5%, not at the turn's end.
+        assert 5 <= float(re.search(r"used ~([\d.]+)%", reached).group(1)) < 6
+        assert "That was costly." not in replies(app)
+        assert app.budget is None and app.halted and "budget " not in app.footer.right
+        # Nothing carries on by itself: not /keepitgoin either.
+        before = len([m for m in sent(home) if m.get("type") == "user"])
+        app.stalled = time.time() - 1
+        app.keep_it_going()
+        await pilot.pause(0.3)
+        assert len([m for m in sent(home) if m.get("type") == "user"]) == before
+        await send(pilot, "hello")  # you sent something: on again, with no budget
+        await until(pilot, lambda: not app.busy and "Hello, sir. How may I help?" in replies(app))
+        assert not app.halted
+        assert "<budget>" not in [m["message"]["content"] for m in sent(home) if m.get("type") == "user"][-1]
+
+
+async def test_budget_ends_with_the_task_and_off_clears_it(home, monkeypatch):
+    from jarvis_code import budget
+    monkeypatch.setattr(budget, "IDLE_GRACE", 0.3)
+    app = make(home)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await ready(pilot)
+        await send(pilot, "/budget 20")
+        await until(pilot, lambda: app.budget is not None and "budget 0% of 20%" in app.footer.right)
+        await pilot.pause(1.5)
+        assert app.budget is not None and app.budget.state == "set"  # waits for the task
+        await send(pilot, "/budget")
+        await until(pilot, lambda: any("waiting for the task to start" in n for n in notices(app)))
+        await send(pilot, "hello")
+        await until(pilot, lambda: any("Task finished within its budget" in n for n in notices(app)))
+        assert app.budget is None and not app.halted
+        assert "(the budget was 20%)" in notices(app)[-1]
+        await send(pilot, "/budget 10%")
+        await until(pilot, lambda: app.budget is not None)
+        await send(pilot, "/budget 15%")  # changes the task's budget, still counting from the start
+        await until(pilot, lambda: app.budget.limit == 15)
+        await send(pilot, "/budget off")
+        await until(pilot, lambda: app.budget is None and any("Budget off" in n for n in notices(app)))
+        await send(pilot, "/budget lots")
+        await until(pilot, lambda: (app.footer.flash_text or "").startswith("Usage: /budget"))
+        await send(pilot, "/budget 10% hello")  # set, and the task sent with it
+        await until(pilot, lambda: [m["message"]["content"] for m in sent(home) if m.get("type") == "user"][-1]
+                    .startswith("<budget>This task has a budget of 10%"))
+
+
+async def test_budget_counts_every_thread_and_stops_them_all(home):
+    cheap_plan(home)
+    app = make(home)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await ready(pilot)
+        await send(pilot, "/budget 8%")
+        await send(pilot, '/manager "spend in threads"')
+        await until(pilot, lambda: app.manager is not None and len(app.manager.threads) == 2)
+        one, two = app.manager.threads
+        await until(pilot, lambda: any("Budget reached" in n for n in notices(app)), timeout=15)
+        await until(pilot, lambda: one.look == "stopped" and two.look == "stopped" and not app.busy)
+        reached = next(n for n in notices(app) if "Budget reached" in n)
+        assert "2 threads" in reached
+        assert 8 <= float(re.search(r"used ~([\d.]+)%", reached).group(1)) < 9
+        # Their news waits for your next message rather than starting the coordinator again (a
+        # thread the stop caught before its task reached it has none).
+        await pilot.pause(0.5)
+        assert thread_updates(home) == [] and not app.busy
+        assert app.pending_context and all(c.startswith("<thread-update") for c in app.pending_context)
+        assert (await app.manager.call("start_thread", {"title": "More", "prompt": "hello"}))[1]
+
+
+async def test_budget_learns_the_rate_from_how_far_the_plan_moved(home, monkeypatch):
+    from jarvis_code import budget
+    spans = []
+    monkeypatch.setattr(budget, "spend_between", lambda start, end: spans.append((start, end)) or 2.0)
+    app = make(home)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: app.usage.get("five_hour") == 62 and app.session_ends)
+        spent = budget.Budget(10, app.meter, 0.21, five_hour=52, window_end=app.session_ends + 0.4)
+        spent.state = "running"
+        app.observe(spent)  # the task is over; the next reading says the plan moved 10 points
+        await until(pilot, lambda: "budget_rate" in (home / "jarvis-window.json").read_text()
+                    if (home / "jarvis-window.json").exists() else False)
+        saved = json.loads((home / "jarvis-window.json").read_text())["budget_rate"]
+        assert saved == {"dollars": 23.0, "percent": 110.0, "tasks": 1} and spans[0][0] == spent.started
+        assert "learned from 1 task on this computer" in app.budget_status()
+
+
+class Clock:
+    """time, with the epoch clock moved on at will: a test steps from one 5-hour window to the
+    next without waiting hours. Timers run on the real monotonic clock, so a test calls what an
+    alarm would at the time it moved to."""
+
+    def __init__(self):
+        self.offset = 0.0
+
+    def time(self):
+        return time.time() + self.offset
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+def plan(home, epoch, five_hour, ends_in=3600, **more):
+    """What the fake's get_usage reports: the 5-hour window at five_hour %, ending ends_in seconds
+    from the epoch's now."""
+    (home / "plan.json").write_text(json.dumps({"five_hour": five_hour, "five_hour_resets": epoch.time() + ends_in,
+                                                **more}))
+
+
+@pytest.fixture
+def epoch(home, monkeypatch):
+    from jarvis_code import manager, stopat
+    epoch = Clock()
+    for module in (app_module, stopat, manager):
+        monkeypatch.setattr(module, "time", epoch)
+    monkeypatch.setenv("FAKE_PLAN", str(home / "plan.json"))
+    monkeypatch.setattr(app_module, "USAGE_STALE", 0)  # the estimate alone moves the plan on in these
+    cheap_plan(home)  # each of fake_claude's costly calls moves the 5-hour estimate 1%
+    return epoch
+
+
+async def read_plan(pilot, five_hour):
+    pilot.app.refresh_usage()
+    await until(pilot, lambda: pilot.app.usage.get("five_hour") == five_hour)
+
+
+def stops(app):
+    return [n for n in notices(app) if "usage at ~" in n]
+
+
+def stopped_at(notice_text):
+    return float(re.search(r"usage at ~([\d.]+)%", notice_text).group(1))
+
+
+async def next_window(pilot, epoch, five_hour):
+    """The 5-hour window the stop waits on resets, with five_hour % used already in the next one
+    (other windows): what the stop's alarm does then."""
+    app = pilot.app
+    stop = app.plan_stop
+    assert stop is not None and "plan-stop" in app.alarms
+    epoch.offset += stop["resets"] - epoch.time() + 1
+    plan(pilot.app_home, epoch, five_hour, ends_in=5 * 3600)
+    await app.plan_stop_over(stop)
+
+
+async def test_stop_at_overnight_uses_all_of_one_window_then_95_of_each(home, epoch):
+    prompts = lambda: [m["message"]["content"] for m in sent(home) if m.get("type") == "user"]
+    plan(home, epoch, 90)
+    app = make(home)
+    async with app.run_test(size=(180, 40)) as pilot:
+        pilot.app_home = home
+        await ready(pilot)
+        await read_plan(pilot, 90)
+        await send(pilot, "/stop-at once 100")
+        await until(pilot, lambda: "stops at 100% this window" in app.footer.right)
+        assert json.loads((home / "jarvis-window.json").read_text())["stop_at"]["once"]["percent"] == 100
+        await send(pilot, "costly")
+        # Window 1: all of it. The reading said 90%; each call of the turn is 1% more.
+        await until(pilot, lambda: len(stops(app)) == 1 and not app.busy)
+        assert "5-hour usage at ~" in stops(app)[0] and "(stop-at 100% this window)" in stops(app)[0]
+        assert "Stopping Jarvis" in stops(app)[0] and "carries on at" in stops(app)[0]
+        assert 100 <= stopped_at(stops(app)[0]) < 101
+        assert "stopped at 5-hour 100% · keeps going" in app.footer.right
+        # Window 2: the one-time stop is over, so 95% of it (85% was used elsewhere already).
+        await next_window(pilot, epoch, 85)
+        await until(pilot, lambda: len(stops(app)) == 2 and not app.busy)
+        assert sum(p.endswith(app_module.KEEP_GOING_PROMPT) for p in prompts()) == 1
+        assert "(stop-at 95%)" in stops(app)[1] and 95 <= stopped_at(stops(app)[1]) < 96
+        assert app.stop_at.once is None and json.loads((home / "jarvis-window.json").read_text())["stop_at"] is None
+        # Window 3: 95% again.
+        await next_window(pilot, epoch, 88)
+        await until(pilot, lambda: len(stops(app)) == 3 and not app.busy)
+        assert sum(p.endswith(app_module.KEEP_GOING_PROMPT) for p in prompts()) == 2
+        assert 95 <= stopped_at(stops(app)[2]) < 96
+
+
+async def test_stop_at_pauses_the_threads_and_carries_them_on(home, epoch):
+    plan(home, epoch, 80)
+    app = make(home)
+    async with app.run_test(size=(180, 40)) as pilot:
+        pilot.app_home = home
+        await ready(pilot)
+        await read_plan(pilot, 80)
+        await send(pilot, '/manager "spend in threads"')
+        await until(pilot, lambda: app.manager is not None and len(app.manager.threads) == 2)
+        one, two = app.manager.threads
+        await until(pilot, lambda: stops(app) and one.look == "paused" and two.look == "paused", timeout=15)
+        assert "2 threads" in stops(app)[0] and 95 <= stopped_at(stops(app)[0]) < 96
+        assert (await app.manager.call("start_thread", {"title": "More", "prompt": "hello"}))[1]
+        await pilot.pause(0.3)
+        assert thread_updates(home) == []  # paused, not finished: the coordinator hears nothing yet
+        await next_window(pilot, epoch, 0)
+        await until(pilot, lambda: one.busy and two.busy)  # both carry on, with their costly task
+        await until(pilot, lambda: len(stops(app)) == 2 and one.look == "paused" and two.look == "paused",
+                    timeout=15)
+        assert not app.busy  # the coordinator wasn't working: it stays as it was
+
+
+async def test_stop_at_waits_for_you_with_keepitgoin_off(home, epoch):
+    prompts = lambda: [m["message"]["content"] for m in sent(home) if m.get("type") == "user"]
+    plan(home, epoch, 92)
+    app = make(home)
+    async with app.run_test(size=(180, 40)) as pilot:
+        pilot.app_home = home
+        await ready(pilot)
+        await read_plan(pilot, 92)
+        await send(pilot, "/keepitgoin off")
+        await send(pilot, "costly")
+        await until(pilot, lambda: stops(app) and not app.busy)
+        assert "send a message to go on" in stops(app)[0]
+        await next_window(pilot, epoch, 0)
+        await pilot.pause(0.3)
+        assert app.plan_stop is None and not any(p.endswith(app_module.KEEP_GOING_PROMPT) for p in prompts())
+
+
+async def test_what_you_send_goes_past_the_stop_at_threshold(home, epoch):
+    plan(home, epoch, 97, seven_day=40)
+    app = make(home)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await ready(pilot)
+        await read_plan(pilot, 97)
+        assert not stops(app)  # nothing working: nothing to stop
+        await send(pilot, "hello")
+        await until(pilot, lambda: "Hello, sir. How may I help?" in replies(app) and not app.busy)
+        assert any("past stop-at 95%: going on since you asked" in n for n in notices(app))
+        assert not stops(app) and "five_hour" in app.stop_at.waived
+        # The weekly one goes by the readings alone: one comes in mid-turn.
+        await send(pilot, "/stop-at week 40")
+        await until(pilot, lambda: app.stop_at.limits["seven_day"] == 40)
+        plan(home, epoch, 97, seven_day=39)
+        await read_plan(pilot, 97)
+        await send(pilot, "costly")
+        await until(pilot, lambda: app.busy)
+        plan(home, epoch, 97, seven_day=40)
+        app.refresh_usage()
+        await until(pilot, lambda: stops(app) and not app.busy)
+        assert "Weekly usage at ~40% (stop-at 40%)" in stops(app)[0]
+        await send(pilot, "/stop-at week off")
+        await until(pilot, lambda: app.stop_at.limits["seven_day"] is None)
+        assert json.loads((home / "jarvis-window.json").read_text())["stop_at"] == {"seven_day": False}
+        await send(pilot, "/stop-at 5h 101")
+        await until(pilot, lambda: (app.footer.flash_text or "").startswith("Usage: /stop-at"))
+        await send(pilot, "/stop-at")
+        await until(pilot, lambda: any("Jarvis stops at: 5-hour 95%, waived until it resets; weekly off" in n
+                                       for n in notices(app)))
+
+
+async def test_a_budget_stop_still_wins_after_stop_at_carries_on(home, epoch):
+    prompts = lambda: [m["message"]["content"] for m in sent(home) if m.get("type") == "user"]
+    plan(home, epoch, 90)
+    app = make(home)
+    async with app.run_test(size=(180, 40)) as pilot:
+        pilot.app_home = home
+        await ready(pilot)
+        await read_plan(pilot, 90)
+        await send(pilot, "/budget 8%")
+        await send(pilot, "costly")
+        await until(pilot, lambda: stops(app) and not app.busy)  # the plan first, at 95%: 5% of the budget
+        assert app.budget is not None and not app.halted
+        await next_window(pilot, epoch, 0)  # carries on, and the budget runs out 3% later
+        await until(pilot, lambda: any("Budget reached" in n for n in notices(app)) and not app.busy)
+        assert app.halted and app.plan_stop is None
+        assert sum(p.endswith(app_module.KEEP_GOING_PROMPT) for p in prompts()) == 1
+
+
+def user_prompts(home):
+    return [m["message"]["content"] for m in sent(home) if m.get("type") == "user"]
+
+
+async def stop_now(app, epoch, ends_in=600):
+    """A /stop-at stop as check_plan makes one, the 5-hour window resetting ends_in seconds on."""
+    app.session_ends = epoch.time() + ends_in
+    app.plan_stop = stop = {"kind": "five_hour", "limit": 95, "used": 95.0, "resets": app.session_ends,
+                            "carry": False}
+    await app.stop_for_plan(stop)
+    return stop
+
+
+async def test_stop_at_holds_every_level_and_nothing_starts_until_the_reset(home, epoch):
+    app = make(home)
+    async with app.run_test(size=(180, 40)) as pilot:
+        pilot.app_home = home
+        await ready(pilot)
+        await send(pilot, "/manager split the work")
+        await until(pilot, lambda: app.manager is not None and len(app.manager.threads) == 3)
+        boss, one, two = app.manager.threads
+        await until(pilot, lambda: one.look == "done" and two.look == "attention")
+        two.dialog.finish(None)  # its permission prompt, turned down
+        await until(pilot, lambda: two.look == "done" and not boss.busy and not app.busy)
+        # A thread of the manager thread's, working when the stop comes: it stops too.
+        assert not (await app.manager.start_thread("Spender", "costly", parent=boss))[1]
+        spender = app.manager.threads[2 + 1]
+        await until(pilot, lambda: spender.status == "working" and app.meter.since({}) > 0)
+        stop = await stop_now(app, epoch)
+        assert "1 thread" in stops(app)[0]
+        await until(pilot, lambda: spender.look == "paused" and spender.held_until == stop["resets"])
+        # News from a manager thread's thread doesn't start the manager's turn while stopped: it
+        # waits with the manager, which carries on with it at the reset.
+        app.manager.report(one, "More news")
+        assert boss.look == "paused" and boss.held_until == stop["resets"] and not boss.busy
+        assert "stopped at the plan's /stop-at threshold" in boss.describe()
+        # Nor does a thread it was starting as the stop came: its task waits too.
+        assert not (await app.manager.start_thread("Late", "hello late", parent=boss))[1]
+        late = app.manager.threads[4]
+        await until(pilot, lambda: late.look == "paused" and late.held_texts == ["hello late"])
+        await pilot.pause(0.5)
+        assert not any("More news" in str(p) or p == "hello late" for p in user_prompts(home))
+        assert not any(t.busy for t in app.manager.threads) and not app.busy
+        # The window resets: each carries on, the late one with its task alone.
+        await next_window(pilot, epoch, 0)
+        await until(pilot, lambda: "hello late" in user_prompts(home)
+                    and any("More news" in str(p) for p in user_prompts(home)))
+        news = next(p for p in user_prompts(home) if "More news" in str(p))
+        assert news.startswith("<thread-update") and news.endswith(app_module.KEEP_GOING_PROMPT)
+        await until(pilot, lambda: late.look == "done" and boss.held_until is None and spender.busy)
+
+
+async def test_stop_at_keeps_a_thread_paused_for_the_usage_limit_until_its_own_reset(home, epoch):
+    app = make(home)
+    async with app.run_test(size=(180, 40)) as pilot:
+        pilot.app_home = home
+        await ready(pilot)
+        await send(pilot, "/manager limited")
+        await until(pilot, lambda: app.manager is not None and len(app.manager.threads) == 1)
+        scan = app.manager.threads[0]
+        await until(pilot, lambda: scan.look == "paused")  # the usage limit, resetting in a moment
+        stop = await stop_now(app, epoch)
+        assert scan.held_until == stop["resets"] and scan.held_for
+        await pilot.pause(2.5)  # the limit resets, but the stop is still on: it waits for that
+        assert scan.look == "paused" and app_module.KEEP_GOING_PROMPT not in user_prompts(home)
+        await next_window(pilot, epoch, 0)
+        await until(pilot, lambda: scan.look == "done" and len(thread_updates(home)) == 1)
+        assert user_prompts(home).count(app_module.KEEP_GOING_PROMPT) == 1
+
+
+async def test_usage_is_read_more_often_close_to_a_stop_at_threshold(home, epoch, monkeypatch):
+    monkeypatch.setattr(app_module, "USAGE_NEAR_REFRESH", 0.2)
+    asked = lambda: sum(1 for m in sent(home) if m.get("request", {}).get("subtype") == "get_usage")
+    plan(home, epoch, 70)
+    app = make(home)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await ready(pilot)
+        await read_plan(pilot, 70)
+        # 25 points below 95%: the usual minute, however long the turn.
+        before = asked()
+        await send(pilot, "slow")
+        await until(pilot, lambda: app.busy)
+        await until(pilot, lambda: not app.busy)
+        assert asked() - before <= 2  # the turn's own, at its end
+        # 9 points below: every USAGE_NEAR_REFRESH while it works.
+        plan(home, epoch, 86)
+        await read_plan(pilot, 86)
+        assert app.near_stop()
+        before = asked()
+        await send(pilot, "slow")
+        await until(pilot, lambda: app.busy)
+        await until(pilot, lambda: not app.busy)
+        assert asked() - before >= 4
+        # Idle, no faster; and a thread working counts as much as the coordinator (stub threads).
+        before = asked()
+        await pilot.pause(0.6)
+        assert asked() == before
+        calls = []
+        monkeypatch.setattr(app, "refresh_usage", lambda: calls.append(1))
+        manager, app.manager = app.manager, type("M", (), {"threads": [type("T", (), {"busy": True})()]})()
+        app.refresh_near_stop()
+        assert calls == [1]
+        app.usage["five_hour"] = 84  # outside the 10 points
+        app.refresh_near_stop()
+        assert calls == [1] and not app.near_stop()
+        app.usage["seven_day"] = 91  # the weekly one counts too (stops at 100%)
+        app.refresh_near_stop()
+        assert calls == [1, 1]
+        app.reading_usage = True  # not while a reading is on its way
+        app.refresh_near_stop()
+        assert calls == [1, 1]
+        app.manager, app.reading_usage = manager, False
+
+
+async def test_the_5_hour_usage_is_the_current_windows(home, epoch):
+    plan(home, epoch, 97, ends_in=-30)
+    app = make(home)
+    async with app.run_test(size=(180, 40)) as pilot:
+        await ready(pilot)
+        await app.fetch_usage(app.engine)
+        # A reading for a window that has ended says nothing of the current one.
+        assert "five_hour" not in app.usage and app.session_ends is None
+        plan(home, epoch, 90, ends_in=100)
+        await read_plan(pilot, 90)
+        assert app.plan_used("five_hour") == 90 and app.near_stop()
+        mark = app.usage_mark
+        app.on_rate_limit({"rate_limit_info": {"unifiedWindows": {"seven_day": {"utilization": 0.5}}}})
+        assert app.usage_mark is mark and app.usage["seven_day"] == 50  # the 5-hour estimate goes on from its reading
+        app.on_rate_limit({"rate_limit_info": {"unifiedWindows": {
+            "five_hour": {"utilization": 0.99, "resetsAt": epoch.time() - 5}}}})
+        assert app.usage["five_hour"] == 90  # an event for an ended window doesn't count either
+        # The window ends: its % (and what was spent in it) no longer counts, before the reset's
+        # alarm has even come, so nothing stops for it until the new window is read.
+        epoch.offset += 101
+        assert app.plan_used("five_hour") is None and not app.near_stop()
+        app.busy = True
+        app.check_plan()
+        app.busy = False
+        assert app.plan_stop is None
+        plan(home, epoch, 3, ends_in=5 * 3600)
+        await read_plan(pilot, 3)
+        assert app.plan_used("five_hour") == 3 and app.session_ends > epoch.time()
+
+
+async def test_dragged_in_files_attach(home):
+    shot = home / "shot one.png"
+    shot.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 20)
+    app = make(home)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        app.prompt.set_text("what's in")
+        app.post_message(events.Paste(f"'{shot}' '{home / 'notes.txt'}' "))
+        await until(pilot, lambda: "@notes.txt" in app.prompt.text)
+        assert app.prompt.text == "what's in [Image #1] @notes.txt "
+        await pilot.press("enter")
+        await until(pilot, lambda: not app.busy and replies(app))
+        content = [m for m in sent(home) if m.get("type") == "user"][0]["message"]["content"]
+        assert content[0]["type"] == "image" and content[0]["source"]["media_type"] == "image/png"
+        assert content[1]["text"].rstrip() == "what's in [Image #1] @notes.txt"
+        app.prompt.set_text("!ls")  # in shell mode a path stays a path
+        app.post_message(events.Paste(f" '{shot}'"))
+        await until(pilot, lambda: app.prompt.text != "!ls")
+        assert app.prompt.text == f"!ls '{shot}'"
+
+
+async def test_dialogs_wait_their_turn_and_the_hidden_prompt_sends_nothing(home):
+    app = make(home)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        first = Picker("First", [("a", "A", "")])
+        second = Picker("Second", [("b", "B", "")])
+        shown_first = asyncio.create_task(app.show_dialog(first))
+        await until(pilot, lambda: app.dialog is first)
+        shown_second = asyncio.create_task(app.show_dialog(second))
+        await pilot.pause(0.2)
+        assert app.dialog is first and not second.is_mounted  # waits for the one that's up
+        app.prompt.focus()  # a paste or a search finishing behind the dialog
+        await pilot.pause(0.1)
+        assert not app.prompt.has_focus and first.has_focus_within
+        app.prompt.text = "typed behind the dialog"
+        app.prompt.post_message(PromptInput.Submitted(app.prompt.text))
+        await pilot.pause(0.2)
+        assert not [m for m in sent(home) if m.get("type") == "user"] and not app.history
+        first.finish("a")
+        assert await shown_first == "a"
+        await until(pilot, lambda: app.dialog is second)
+        second.finish(None)
+        assert await shown_second is None
+        assert not [m for m in sent(home) if m.get("type") == "user"]
+
+
+# --unattended, --name, --session-id, --append-system-prompt, --disallowed-tools (Jarvis's local tasks)
+
+def first_argv(home):
+    return next(m["argv"] for m in sent(home) if "argv" in m)
+
+
+async def test_local_task_options_reach_claude_code(home):
+    app = make(home, name="Local task: 353 prelab", session_id="1b2c3d4e-0000-4000-8000-000000000001",
+               system_prompt="Work on your own.", disallowed_tools=["AskUserQuestion"], unattended=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        assert app.tab_title == "Local task: 353 prelab"
+        argv = first_argv(home)
+        assert argv[argv.index("--session-id") + 1] == "1b2c3d4e-0000-4000-8000-000000000001"
+        assert argv[argv.index("--name") + 1] == "Local task: 353 prelab"
+        assert argv[argv.index("--disallowedTools") + 1] == "AskUserQuestion"
+        assert argv[argv.index("--append-system-prompt") + 1].endswith("\n\nWork on your own.")
+
+
+async def test_name_is_saved_as_the_conversation_title(home):
+    path = save_session(home, home, "named1", "say hi")  # as Claude Code will have written it
+    app = make(home, name="Local task: say hi", session_id="named1", prompt="hello")
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: not app.busy and replies(app))
+        await until(pilot, lambda: '"customTitle":"Local task: say hi"' in path.read_text())
+        assert sessions.list_sessions(str(home))[0].title == "Local task: say hi"
+        assert not any("<message>" in " ".join(m.get("argv", [])) for m in sent(home))  # no title asked for
+
+
+async def test_resumed_conversation_keeps_its_id_and_name(home):
+    save_session(home, home, "old9", "hello there")
+    app = make(home, resume="old9", name="Local task: x", session_id="new-id")
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        argv = first_argv(home)
+        assert "--session-id" not in argv and "--name" not in argv
+
+
+async def test_unattended_answers_questions_itself(home):
+    app = make(home, prompt="ask me a question", unattended=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: "You chose nothing." in replies(app))
+        response = permission_responses(home)[0]
+        assert response == {"behavior": "deny", "message": app_module.UNATTENDED_ANSWER}
+        assert app.dialog is None
+
+
+async def test_unattended_refuses_a_prompt_nobody_answers(home, monkeypatch):
+    monkeypatch.setattr(app_module, "UNATTENDED_WAIT", 0.5)
+    app = make(home, prompt="edit the notes", unattended=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: app.dialog is not None)  # shown, for anyone who is there
+        await until(pilot, lambda: app.dialog is None and permission_responses(home))
+        assert permission_responses(home)[0] == {"behavior": "deny", "message": app_module.UNATTENDED_REFUSAL}
+        assert (home / "notes.txt").read_text() == "alpha\n"
+
+
+async def test_unattended_prompt_can_still_be_answered(home):
+    app = make(home, prompt="edit the notes", unattended=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: app.dialog is not None)
+        await pilot.press("1")
+        await until(pilot, lambda: "Changed alpha to beta." in replies(app))
+
+
+async def test_typing_takes_over_an_unattended_window(home):
+    app = make(home, unattended=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await send(pilot, "ask me a question")
+        await until(pilot, lambda: app.dialog is not None)  # asked as usual: you're here now
+        assert not app.unattended
+        await pilot.press("down", "enter")
+        await until(pilot, lambda: "You chose Coffee." in replies(app))

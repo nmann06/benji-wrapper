@@ -2,7 +2,12 @@
 anything: it answers the control requests Jarvis sends and plays a scripted turn for each
 prompt, picked by a keyword in it (hello, think, edit, question, plan, agent, slow, very slow, long command,
 delegate: /manager's coordinator starting two threads through the window's MCP server; split:
-starting a manager thread, which delegates; limited: starting a thread that hits the usage limit).
+starting a manager thread, which delegates; limited: starting a thread that hits the usage limit;
+costly: a long run of API calls with their token usage, for /budget; spend in threads: two costly threads).
+A costly turn that's interrupted is taken up again by the next "carry on with what you were
+doing", as /keepitgoin sends. $FAKE_PLAN names a JSON file of the plan's usage as get_usage
+reports it ({"five_hour": %, "five_hour_resets": epoch, "seven_day": %, "seven_day_resets": epoch}),
+read afresh each time, so tests can move the plan along and reset its windows.
 
 Every line it receives is appended to $FAKE_CLAUDE_LOG, so tests can check what was sent.
 """
@@ -141,6 +146,8 @@ def turn(prompt, message_uuid=None):
     mid = "msg_" + uuid.uuid4().hex[:8]
     message_start(mid)
     p = prompt.lower().rsplit("\n", 1)[-1]  # the words typed, after any ! output sent along
+    if "carry on with what you were doing" in p and state.get("carry"):
+        p = state.pop("carry")
 
     if prompt.startswith("<thread-update"):  # the window telling the coordinator how a thread went
         stream_text(mid, 0, "Noted.")
@@ -167,7 +174,8 @@ def turn(prompt, message_uuid=None):
         result()
         return
 
-    if "big job" in p and "window" in state.get("sdk_tools", {}):  # worth turning manager mode on for
+    window_tools = {t["name"] for t in state.get("sdk_tools", {}).get("window", [])}
+    if "big job" in p and "manager_mode" in window_tools:  # worth turning manager mode on for
         args = {"reason": "three separate parts"}
         tool_use(mid, "toolu_auto", "mcp__window__manager_mode", args)
         if ask("mcp__window__manager_mode", args, "toolu_auto").get("behavior") == "allow":
@@ -181,6 +189,14 @@ def turn(prompt, message_uuid=None):
             reply = mcp("manager", "tools/call", {"name": "start_thread", "arguments": args}, 51)
             tool_result("toolu_first", reply["result"]["content"])
         stream_text(mid, 1, "A thread has the first part.")
+    elif "say line:" in p and "say" in window_tools:  # picks what Jarvis speaks: "say line: <kind> <the line>"
+        kind, line = prompt.split("say line:", 1)[1].strip().split(" ", 1)
+        args = {"kind": kind, "line": line}
+        tool_use(mid, "toolu_say", "mcp__window__say", args)
+        if ask("mcp__window__say", args, "toolu_say").get("behavior") == "allow":
+            reply = mcp("window", "tools/call", {"name": "say", "arguments": args}, 52)
+            tool_result("toolu_say", reply["result"]["content"], is_error=reply["result"].get("isError", False))
+        stream_text(mid, 1, "All done.")
     elif "think" in p:
         emit({"type": "stream_event", "event": {"type": "content_block_start", "index": 0,
                                                 "content_block": {"type": "thinking", "thinking": ""}}})
@@ -304,6 +320,31 @@ def turn(prompt, message_uuid=None):
                           "content": [{"type": "text", "text": "You've hit your limit"}]}})
         result("You've hit your limit", is_error=True)
         return
+    elif "costly" in p:  # API call after API call, each 10k Haiku input tokens ($0.001), until interrupted
+        for _ in range(100):
+            if interrupted.is_set():
+                state["carry"] = "costly"
+                result("", subtype="error_during_execution", is_error=True)
+                return
+            call = "msg_" + uuid.uuid4().hex[:8]
+            if read_plan().get("events"):  # as from each response's headers
+                plan = read_plan()
+                emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "unifiedWindows": {
+                    "five_hour": {"utilization": plan["five_hour"] / 100, "resetsAt": plan["five_hour_resets"]}}}})
+            emit({"type": "stream_event", "event": {"type": "message_start", "message": {
+                "id": call, "model": "claude-haiku-5-5", "usage": {"input_tokens": 10000, "output_tokens": 1}}}})
+            time.sleep(0.05)
+            emit({"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"},
+                                                    "usage": {"output_tokens": 20}}})
+        stream_text(mid, 0, "That was costly.")
+    elif "spend in threads" in p and "manager" in state.get("sdk_tools", {}):
+        for n in range(2):
+            tool_id, args = f"toolu_spend{n}", {"title": f"Spender {n + 1}", "prompt": "costly"}
+            tool_use(mid, tool_id, "mcp__manager__start_thread", args, index=n)
+            if ask("mcp__manager__start_thread", args, tool_id).get("behavior") == "allow":
+                reply = mcp("manager", "tools/call", {"name": "start_thread", "arguments": args}, 40 + n)
+                tool_result(tool_id, reply["result"]["content"])
+        stream_text(mid, 2, "Two threads are spending.")
     elif "long command" in p:  # a command still running when the turn is stopped
         tool_id = "toolu_long" + uuid.uuid4().hex[:6]
         tool_use(mid, tool_id, "Bash", {"command": "sleep 30"})
@@ -374,6 +415,14 @@ CONFIG_USAGE = """Usage: /config key=value [key=value ...]
   theme=auto|dark|light|light-daltonized|dark-daltonized|light-ansi|dark-ansi
   language=<value>
   model=default|sonnet|opus|haiku"""
+
+
+def read_plan():
+    try:
+        with open(os.environ["FAKE_PLAN"]) as f:
+            return json.load(f)
+    except (KeyError, OSError, ValueError):
+        return {}
 
 
 def read_settings():
@@ -451,6 +500,8 @@ def waiting(prompts):
 
 def main():
     log(json.dumps({"argv": sys.argv[1:], "window": os.environ.get("JARVIS_WINDOW")}))
+    if "--session-id" in sys.argv:  # a new conversation with the id it was given
+        state["session"] = sys.argv[sys.argv.index("--session-id") + 1]
     if len(sys.argv) > 2 and sys.argv[1] == "-p" and not sys.argv[2].startswith("--"):
         print_mode(sys.argv[2])
         return
@@ -501,9 +552,22 @@ def main():
                                                       {"label": "Setting sources", "value": "User settings"}]}]})
             elif sub == "get_usage":
                 # The real one also names each window; the 5-hour one resets in two hours here.
-                five_hour = {"utilization": 62, "resets_at": time.strftime(
-                    "%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 7200))}
-                control_response(rid, {**USAGE, "rate_limits": {**USAGE["rate_limits"], "five_hour": five_hour}})
+                plan = {"five_hour": 62, "five_hour_resets": time.time() + 7200}
+                if os.environ.get("FAKE_PLAN") and os.path.exists(os.environ["FAKE_PLAN"]):
+                    with open(os.environ["FAKE_PLAN"]) as f:
+                        plan.update(json.load(f))
+                stamp = lambda when: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(when))
+                five_hour = {"utilization": plan["five_hour"], "resets_at": stamp(plan["five_hour_resets"])}
+                windows = {"five_hour": five_hour}
+                if "seven_day" in plan:
+                    windows["seven_day"] = {"utilization": plan["seven_day"],
+                                            "resets_at": stamp(plan.get("seven_day_resets", time.time() + 86400))}
+                if plan.get("fails"):  # the endpoint answered nothing
+                    control_response(rid, {**USAGE, "rate_limits": None})
+                    continue
+                if "cached" in plan:  # a copy from before
+                    five_hour["utilization"] = plan["cached"]
+                control_response(rid, {**USAGE, "rate_limits": {**USAGE["rate_limits"], **windows}})
             elif sub == "get_session_cost":
                 control_response(rid, {"text": "Total cost:            $0.1200\nTotal duration (API):  4s"})
             elif sub in ("mcp_reconnect", "mcp_toggle", "mcp_clear_auth"):

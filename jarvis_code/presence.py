@@ -6,12 +6,18 @@ every window says it's idle, and reopens each one on its conversation after the 
 window with no file, or one that hasn't been rewritten lately, counts as busy.
 
     {"pid": 1234, "busy": false, "session": "<session id>", "cwd": "/home/nate",
-     "tmux": "%0", "updated": 1730700000.0}
+     "tmux": "%0", "detached_tmux": null, "updated": 1730700000.0}
+
+"tmux" is the pane in the owner's own tmux; a window jarvis-code started in its own tmux over ssh
+(detach.py, `tmux -L jarvis`) has "detached_tmux" (the session's name) instead, since its pane ids
+are another server's and would be mistaken for the owner's.
 """
 import json
 import os
 import tempfile
 import time
+
+from . import detach
 
 DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "jarvis-windows")
 EVERY = 5.0  # seconds between rewrites
@@ -31,7 +37,8 @@ def busy(app):
 
 def write(app):
     state = {"pid": os.getpid(), "busy": busy(app), "session": app.session_id, "cwd": app.cwd,
-             "tmux": os.environ.get("TMUX_PANE"), "updated": time.time()}
+             "tmux": None if detach.session() else os.environ.get("TMUX_PANE"),
+             "detached_tmux": detach.session(), "updated": time.time()}
     try:
         os.makedirs(DIR, exist_ok=True)
         tmp = path() + ".tmp"

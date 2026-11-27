@@ -21,6 +21,14 @@ from textual.widgets import Input, Markdown, Static, TextArea
 
 from . import runs, theme, tools
 
+# Textual parses Markdown on worker threads, and mdurl publishes its lookup tables before
+# filling them, so two replies with links parsed at once (a thread's history coming back)
+# can index a half-built table and crash with IndexError. Build them here, once, first.
+import mdurl
+
+mdurl.encode("")
+mdurl.decode("", mdurl.DECODE_DEFAULT_CHARS + "%")
+
 
 def elapsed(seconds):
     seconds = int(seconds)
@@ -91,9 +99,9 @@ class Splash(Static):
 
 # Transcript entries ---------------------------------------------------------------------------
 
-def rendered(renderable):
+def rendered(renderable, width=200):
     """A renderable as plain text, to tell whether expanding it would show any more."""
-    console = Console(width=200, file=io.StringIO(), color_system=None)
+    console = Console(width=width, file=io.StringIO(), color_system=None)
     console.print(renderable)
     return console.file.getvalue()
 
@@ -143,6 +151,7 @@ class Entry(Horizontal):
 
     def __init__(self, glyph, glyph_style, body, classes="", at=False):
         super().__init__(classes=classes)
+        self.glyph, self.glyph_style, self.at = glyph, glyph_style, at  # to make it again (revive)
         self.glyph_view = Static(Text(glyph, style=glyph_style), classes="gutter")
         self.body = body
         self.body.add_class("body")
@@ -163,6 +172,15 @@ class Entry(Horizontal):
 
     def plain(self):
         return ""
+
+    def live(self):
+        """Whether it has to stay mounted: the transcript doesn't put it away (Transcript.trim).
+        Anything it can't make again with revive() does."""
+        return True
+
+    def revive(self, verbose):
+        """A new entry like this one, put away and unmounted, to show it again."""
+        raise NotImplementedError
 
 
 def quote_reply(quoted, text):
@@ -205,6 +223,12 @@ class UserEntry(Entry):
     def plain(self):
         return f"> {self.text}"
 
+    def live(self):
+        return False
+
+    def revive(self, verbose):
+        return UserEntry(self.text, self.glyph, self.glyph_style, at=self.at)
+
 
 class AssistantEntry(Entry):
     """Jarvis's words, as Markdown, streamed in as they arrive."""
@@ -233,6 +257,12 @@ class AssistantEntry(Entry):
 
     def plain(self):
         return f"● {self.text}"
+
+    def live(self):
+        return False
+
+    def revive(self, verbose):
+        return AssistantEntry(self.text, at=self.at)
 
 
 class ThinkingEntry(Entry):
@@ -326,6 +356,14 @@ class ThinkingEntry(Entry):
 
     def plain(self):
         return f"∴ {self.text.strip()}" if self.text.strip() else ""
+
+    def live(self):
+        return False
+
+    def revive(self, verbose):
+        thought = ThinkingEntry(self.text, verbose, done=self.done)
+        thought.started, thought.duration = self.started, self.duration
+        return thought
 
 
 class ToolEntry(Entry):
@@ -432,7 +470,8 @@ class ToolEntry(Entry):
         content, data, is_error = self.result_args
         folded, unfolded = (tools.result(self.tool_name, self.input, content, data, is_error, self.cwd, verbose)
                             for verbose in (False, True))
-        return rendered(folded or "") != rendered(unfolded or "")
+        width = self.result_view.size.width or 200  # long lines fold by the rows they wrap to
+        return rendered(folded or "", width) != rendered(unfolded or "", width)
 
     def set_waiting(self, waiting):
         self.waiting = waiting
@@ -531,6 +570,15 @@ class ToolEntry(Entry):
                 out += "\n  ⎿  " + body[:2000].replace("\n", "\n     ")
         return out
 
+    def live(self):
+        return self.waiting  # its permission dialog is up
+
+    def revive(self, verbose):
+        entry = ToolEntry(self.tool_id, self.tool_name, self.input, self.cwd, verbose)
+        entry.state, entry.result_args, entry.activity = self.state, self.result_args, self.activity
+        entry.children_calls, entry.input_complete = self.children_calls, self.input_complete
+        return entry
+
 
 class NoticeEntry(Entry):
     """Lines under a ⎿ with no bullet: command output, interruptions, errors. The body is
@@ -572,14 +620,33 @@ class NoticeEntry(Entry):
     def plain(self):
         return str(self.renderable) if isinstance(self.renderable, (str, Text)) else ""
 
+    def live(self):
+        return isinstance(self.renderable, Widget) and not isinstance(self.renderable, Markdown)
+
+    def revive(self, verbose):
+        renderable = self.renderable
+        if isinstance(renderable, Markdown):  # a command's table
+            renderable = Markdown(renderable.source, classes=" ".join(renderable.classes - {"body"}))
+        if self.draw:
+            renderable = None
+        return NoticeEntry(renderable, attached=False, glyph=self.glyph, glyph_style=self.glyph_style,
+                           draw=self.draw, verbose=verbose)
+
 
 class DoneEntry(Static):
     """✻ Calibrated for 12s, under a turn that took a while."""
 
     DEFAULT_CSS = "DoneEntry { height: auto; margin-top: 1; } DoneEntry.after-reply { margin-top: 0; }"
 
-    def __init__(self, seconds):
-        super().__init__(Text(f"✻ {theme.done_verb()} for {elapsed(seconds)}", style=theme.DIM))
+    def __init__(self, seconds, verb=None):
+        self.seconds, self.verb = seconds, verb or theme.done_verb()
+        super().__init__(Text(f"✻ {self.verb} for {elapsed(seconds)}", style=theme.DIM))
+
+    def live(self):
+        return False
+
+    def revive(self, verbose):
+        return DoneEntry(self.seconds, self.verb)
 
 
 def notice(text, style=theme.DIM):
@@ -812,7 +879,7 @@ class PromptInput(TextArea):
     sends now);
     shift+enter, \\+Enter, ctrl+j or alt+enter start a new line (shift+enter only where the terminal
     sends it apart from Enter: Windows Terminal needs a sendInput "\\n" key, see docs/terminal.md
-    in ~/jarvis); the arrows walk
+    in ~/jarvis); ctrl+v or alt+v paste an image from the clipboard; the arrows walk
     the suggestion menu when it's open and the prompt history from the first or last row on screen."""
 
     DEFAULT_CSS = f"""
@@ -848,6 +915,11 @@ class PromptInput(TextArea):
                 return
             self.post_message(self.Submitted(self.text))
             return
+        if key == "alt+v":  # where the terminal keeps ctrl+v for its own paste (Windows Terminal)
+            event.stop()
+            event.prevent_default()
+            self.action_paste()
+            return
         if key in ("ctrl+j", "alt+enter", "shift+enter"):
             event.stop()
             event.prevent_default()
@@ -863,6 +935,16 @@ class PromptInput(TextArea):
             event.prevent_default()
         # Anything else goes on to TextArea's own _on_key: Textual calls the handler of each
         # class in the chain until one prevents the default.
+
+    async def _on_paste(self, event):
+        if self.app.paste_paths(event.text):  # files dragged in: attached, not pasted as paths
+            event.stop()
+            event.prevent_default()
+
+    def action_paste(self):
+        """ctrl+v: the system clipboard's image, files or text (TextArea's own pastes only
+        what the window itself copied)."""
+        self.app.run_worker(self.app.paste_clipboard(), group="paste")
 
     def action_cursor_left(self, select=False):
         if not select and not self.text and self.app.show_all_sessions():
@@ -1037,7 +1119,7 @@ SHORTCUTS = [
     ("ctrl+x s to send now", "← for conversations"),
     ("ctrl+q to unqueue the last prompt", "alt+↑ / alt+↓ to jump between your messages"),
     ("→ for the threads of /manager", "ctrl+r to reply to the highlighted text"),
-    ("ctrl+f to search the conversation", ""),
+    ("ctrl+f to search the conversation", "ctrl+v (or alt+v) to paste an image"),
 ]
 
 
@@ -1360,14 +1442,199 @@ class SessionsPage(Screen):
             self.picker.redraw()
 
 
+TRANSCRIPT_KEEP = 120   # entries a transcript keeps mounted; it puts older ones away (Transcript.trim)
+TRANSCRIPT_SLACK = 30   # how far past that it goes first, so they're put away 30 at a time, not one by one
+TRANSCRIPT_BATCH = 50   # entries a click on ▲ Show earlier brings back
+
+
+def ends_run(widget):
+    """Whether widget stands outside runs of tool calls: cut just before it, no run is split."""
+    return getattr(widget, "run_role", None) not in ("join", "think", "pass")
+
+
+def repoint(old, new, *maps):
+    """Point what maps (tool id -> entry) have for an entry put away at the one made again for it."""
+    for found in maps:
+        for key, value in found.items():
+            if value is old:
+                found[key] = new
+
+
+class EarlierButton(Static):
+    """▲ Show 50 earlier entries · 230 hidden, at the top of a transcript that has put its oldest
+    entries away; a click brings a batch of them back."""
+
+    DEFAULT_CSS = f"""
+    EarlierButton {{ width: auto; margin-top: 1; color: {theme.LABEL}; display: none; }}
+    EarlierButton:hover {{ color: {theme.ACCENT}; }}
+    """
+
+    def show(self, hidden):
+        self.display = bool(hidden)
+        if hidden:
+            self.update(Text(f"▲ Show {min(hidden, TRANSCRIPT_BATCH)} earlier entries · {hidden} hidden"))
+
+    async def on_click(self, event):
+        event.stop()
+        await self.query_ancestor(Transcript).show_earlier()
+
+
 class Transcript(VerticalScroll):
+    """What was said and done, oldest first. Every mounted entry slows Textual down, so past
+    TRANSCRIPT_KEEP entries the oldest are unmounted and kept, as they were, in stash (a
+    conversation drawn again on resume puts them there without mounting them at all); the
+    button at the top makes them again, a batch at a time."""
+
     DEFAULT_CSS = "Transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1; }"
+
+    def __init__(self, *children, **kw):
+        super().__init__(*children, **kw)
+        self.stash = []        # the entries put away, oldest first
+        self.button = None     # the EarlierButton, once there's something to show
+        self.on_revive = None  # called with (old, new) for each entry made again, to repoint references
 
     def entries(self):
         return [w for w in self.children if isinstance(w, (Entry, DoneEntry))]
+
+    def all_entries(self):
+        """Every entry, the ones put away too (to copy, save or search the whole conversation)."""
+        return self.stash + self.entries()
+
+    def put_away(self, entry):
+        """Whether entry is in the stash, not mounted."""
+        return any(e is entry for e in self.stash)
+
+    def current(self, entry):
+        """What stands for entry now: the entry made again for it, if it was put away and brought back."""
+        while getattr(entry, "revived_as", None) is not None:
+            entry = entry.revived_as
+        return entry
+
+    def following(self):
+        """Whether it's at the end (where taking entries off the top doesn't move what's on show)."""
+        return not self.max_scroll_y or (self._anchored and not self._anchor_released) or \
+            self.scroll_y >= self.max_scroll_y
+
+    def cut(self, widgets, keep):
+        """How many of widgets (oldest first) to put away, to leave about keep: none from the first
+        that has to stay mounted on, and if it can be, not in the middle of a run of tool calls
+        (a few less, or else more)."""
+        stop = len(widgets) - 1  # the latest stays, whatever it is
+        for n, widget in enumerate(widgets[:stop]):
+            if not isinstance(widget, (Entry, DoneEntry)) or widget.live():
+                stop = n
+                break
+        end = min(len(widgets) - keep, stop)
+        if end <= 0:
+            return 0
+        for n in [*range(end, max(0, end - keep // 2), -1), *range(end + 1, stop + 1)]:
+            if ends_run(widgets[n]):
+                return n
+        return end
+
+    async def add_entry(self, widget):
+        await self.mount(widget)
+        await self.trim()
+
+    async def add_entries(self, widgets):
+        """Mount a conversation's entries together (one layout, not hundreds); the oldest, past
+        TRANSCRIPT_KEEP, go to the stash without being mounted."""
+        widgets = list(widgets)
+        mounted = self.entries()
+        everything = mounted + widgets
+        n = self.cut(everything, TRANSCRIPT_KEEP) if len(everything) > TRANSCRIPT_KEEP + TRANSCRIPT_SLACK else 0
+        if n:
+            await self.unmount_entries(mounted[:n])
+            self.stash.extend(widgets[:max(0, n - len(mounted))])
+            widgets = widgets[max(0, n - len(mounted)):]
+            await self.show_button()
+        await self.mount_all(widgets)
+
+    async def trim(self):
+        """Put the oldest entries away once there are too many, unless you've scrolled up to read."""
+        entries = self.entries()
+        if len(entries) <= TRANSCRIPT_KEEP + TRANSCRIPT_SLACK or not self.following():
+            return
+        n = self.cut(entries, TRANSCRIPT_KEEP)
+        if n:
+            await self.unmount_entries(entries[:n])
+            await self.show_button()
+
+    async def unmount_entries(self, entries):
+        for entry in entries:
+            entry.unmounted = True  # it can't be mounted again: revive() makes another
+        self.stash.extend(entries)
+        await self.remove_children(entries)
+
+    async def show_button(self):
+        if self.button is None:
+            self.button = EarlierButton()
+            first = self.children[0] if self.children else None
+            if isinstance(first, Banner):
+                await self.mount(self.button, after=first)
+            else:
+                await self.mount(self.button, before=first)
+        self.button.show(len(self.stash))
+
+    async def show_earlier(self, count=None, keep_view=True):
+        """Bring back the latest count entries put away (more, not to split a run), above
+        what's on show; keep_view keeps what you were looking at where it was. Returns the entries
+        brought back, as they were in the stash."""
+        if not self.stash:
+            return []
+        count = count or TRANSCRIPT_BATCH
+        start = max(0, len(self.stash) - count)
+        for n in range(start, max(-1, start - count), -1):
+            if ends_run(self.stash[n]):
+                start = n
+                break
+        chunk, self.stash = self.stash[start:], self.stash[:start]
+        verbose = bool(getattr(self.app, "verbose", False))
+        runs_of = runs.Runs()  # the runs of tool calls brought back, made again
+        shown = []
+        for old in chunk:
+            if getattr(old, "unmounted", False):
+                new = old.revive(verbose)
+                new.add_class(*(c for c in old.classes if c not in ("found", "picked")))
+                runs_of.add(new)
+                old.revived_as = new
+                if self.on_revive is not None:
+                    self.on_revive(old, new)
+            else:  # never mounted (a resumed conversation's): as it is, but ctrl+o may have changed
+                new = old
+                if hasattr(new, "set_verbose") and new.verbose != verbose:
+                    new.set_verbose(verbose)
+            if new.has_class("quiet"):
+                new.display = verbose
+            shown.append(new)
+        first = next((w for w in self.entries()), None)
+        offset = first.virtual_region.y - self.scroll_y if first is not None else 0
+        await self.mount_all(shown, after=self.button)
+        self.button.show(len(self.stash))
+        if keep_view and first is not None:
+            self.call_after_refresh(self.keep_at, first, offset)
+        return chunk
+
+    def keep_at(self, entry, offset):
+        """Scroll so entry sits offset rows down from the top, where it was before."""
+        self.scroll_to(y=entry.virtual_region.y - offset, animate=False)
+
+    async def reveal(self, entry):
+        """Bring entry back if it's put away (and all after it); what stands for it, mounted."""
+        entry = self.current(entry)
+        while self.put_away(entry):
+            index = next(n for n, e in enumerate(self.stash) if e is entry)
+            await self.show_earlier(len(self.stash) - index, keep_view=False)
+            entry = self.current(entry)
+        return entry
+
+    def forget(self):
+        """After everything's been removed (clear_transcript): nothing put away any more."""
+        self.stash = []
+        self.button = None
 
 
 __all__ = ["Banner", "Splash", "Entry", "UserEntry", "AssistantEntry", "ThinkingEntry", "ToolEntry",
            "NoticeEntry", "DoneEntry", "Spinner", "TaskPanel", "QueuedPanel", "UnqueueButton", "PromptBar", "SearchBar",
            "PromptInput", "SuggestionMenu", "Footer", "Dialog", "Picker", "SessionsPage", "Transcript",
-           "notice", "shortcuts", "elapsed", "quote_reply", "split_reply"]
+           "EarlierButton", "notice", "shortcuts", "elapsed", "quote_reply", "split_reply", "repoint"]

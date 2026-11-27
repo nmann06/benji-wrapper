@@ -14,6 +14,13 @@ def test_blues_change_and_the_rest_keep_their_meaning():
     assert r > g and r > b
 
 
+def test_dark_purple_is_a_darker_purple():
+    import colorsys
+    purple = colorsys.rgb_to_hls(*(c / 255 for c in colour.recolour(rgb(theme.ACCENT), "purple")))
+    dark = colorsys.rgb_to_hls(*(c / 255 for c in colour.recolour(rgb(theme.ACCENT), "dark-purple")))
+    assert dark[1] < purple[1] * 0.75 and 0.7 < dark[0] < 0.8  # darker, and still a purple hue
+
+
 def test_grey_is_grey():
     for blue in (theme.ACCENT, theme.LABEL, theme.DIM, theme.USER_BG, *theme.GRADIENT):
         r, g, b = colour.recolour(rgb(blue), "grey")
@@ -22,6 +29,7 @@ def test_grey_is_grey():
 
 def test_names():
     assert colour.name_of("Gray") == "grey" and colour.name_of(" RED ") == "red"
+    assert colour.name_of("Dark purple") == colour.name_of("dark_purple") == "dark-purple"
     assert colour.name_of("mauve") is None and colour.name_of(None) is None
     assert colour.Painter("mauve").name == colour.DEFAULT
 
