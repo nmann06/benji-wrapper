@@ -3,7 +3,7 @@ import json
 
 from rich.console import Console
 
-from jarvis_code import sessions, tools
+from benji_code import sessions, tools
 
 
 def plain(renderable, width=80):
@@ -13,13 +13,13 @@ def plain(renderable, width=80):
 
 
 def test_titles_read_like_claude_codes():
-    cwd = "/home/nate/jarvis"
+    cwd = "/home/nate/benji"
     assert tools.title("Bash", {"command": "git status"}, cwd) == ("Bash", "git status")
-    assert tools.title("Edit", {"file_path": "/home/nate/jarvis/jarvis/voice.py"}, cwd) == ("Update", "jarvis/voice.py")
+    assert tools.title("Edit", {"file_path": "/home/nate/benji/benji/voice.py"}, cwd) == ("Update", "benji/voice.py")
     assert tools.title("Read", {"file_path": "/home/nate/notes.md"}, cwd) == ("Read", "~/notes.md")
     assert tools.title("Agent", {"description": "Find it", "subagent_type": "Explore", "prompt": "x"}, cwd) == ("Explore", "Find it")
-    label, arg = tools.title("mcp__claude_ai_Jarvis__get_weather", {"city": "Kingston"}, cwd)
-    assert label == "Jarvis - get_weather (MCP)" and arg == 'city: "Kingston"'
+    label, arg = tools.title("mcp__claude_ai_Benji__get_weather", {"city": "Kingston"}, cwd)
+    assert label == "Benji - get_weather (MCP)" and arg == 'city: "Kingston"'
 
 
 def test_edit_result_is_a_numbered_diff():
@@ -34,9 +34,9 @@ def test_edit_result_is_a_numbered_diff():
 
 def test_long_output_is_folded_until_ctrl_o():
     out = "\n".join(f"line {i}" for i in range(10))
-    folded = plain(tools.result("mcp__jarvis__seq", {}, out, None, False, "/"))
+    folded = plain(tools.result("mcp__benji__seq", {}, out, None, False, "/"))
     assert "line 3" in folded and "line 4" not in folded and "… +6 lines (ctrl+o to expand)" in folded
-    full = plain(tools.result("mcp__jarvis__seq", {}, out, None, False, "/", verbose=True))
+    full = plain(tools.result("mcp__benji__seq", {}, out, None, False, "/", verbose=True))
     assert "line 9" in full
 
 
@@ -101,15 +101,15 @@ def test_history_shared_with_claude_code(tmp_path, monkeypatch):
 
 
 async def test_files_offered_after_an_at(tmp_path):
-    from jarvis_code.files import FileIndex
-    (tmp_path / "jarvis").mkdir()
+    from benji_code.files import FileIndex
+    (tmp_path / "benji").mkdir()
     for name in ("voice.py", "timers.py"):
-        (tmp_path / "jarvis" / name).write_text("x")
+        (tmp_path / "benji" / name).write_text("x")
     (tmp_path / "notes.md").write_text("x")
     index = FileIndex(str(tmp_path))
     await index.load()
-    assert index.search("tim") == ["jarvis/timers.py"]
-    assert index.search("jarvis/")[:1] == ["jarvis/"]
+    assert index.search("tim") == ["benji/timers.py"]
+    assert index.search("benji/")[:1] == ["benji/"]
     assert "notes.md" in index.search("")
 
 
@@ -122,20 +122,20 @@ def test_folded_output_is_bounded_in_rows_at_any_width():
     many = "\n".join(f"row {i} " + "y" * 150 for i in range(300))
     for width in (30, 80, 200):
         for text in (one_line, many):
-            for name in ("mcp__claude_ai_Jarvis__onq_read_content", "mcp__jarvis__anything"):
+            for name in ("mcp__claude_ai_Benji__onq_read_content", "mcp__benji__anything"):
                 out = rows_of(tools.result(name, {}, [{"type": "text", "text": text}], [{"type": "text"}], False, "/"),
                               width)
                 assert len(out) <= tools.COLLAPSED_LINES + 2  # the hint may wrap when narrow
                 assert "(ctrl+o to" in " ".join(out[-2:]) and "expand)" in " ".join(out[-2:])
         # ctrl+o shows more, bounded, and the hint is gone
-        full = rows_of(tools.result("mcp__jarvis__x", {}, one_line, None, False, "/", verbose=True), width)
+        full = rows_of(tools.result("mcp__benji__x", {}, one_line, None, False, "/", verbose=True), width)
         assert len(full) > tools.COLLAPSED_LINES + 2 and len(full) <= tools.EXPANDED_LINES + 2
         assert "(ctrl+o" not in " ".join(full[-2:])
 
 
 def test_short_output_is_not_folded_and_errors_stay_red_and_folded():
-    assert "(ctrl+o" not in plain(tools.result("mcp__jarvis__x", {}, "a\nb", None, False, "/"))
-    err = tools.result("mcp__jarvis__x", {}, "boom " + "z" * 5000, None, True, "/")
+    assert "(ctrl+o" not in plain(tools.result("mcp__benji__x", {}, "a\nb", None, False, "/"))
+    err = tools.result("mcp__benji__x", {}, "boom " + "z" * 5000, None, True, "/")
     assert len(rows_of(err, 60)) <= tools.COLLAPSED_LINES + 2 and "boom" in plain(err, 60)
 
 

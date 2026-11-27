@@ -1,4 +1,4 @@
-"""/stop-at: Jarvis stops when the plan itself reaches a share of its 5-hour or weekly window.
+"""/stop-at: Benji stops when the plan itself reaches a share of its 5-hour or weekly window.
 
 Unlike /budget, which counts one task's own tokens, these go by the plan's usage as Claude Code
 reports it, the whole account's (every window, claude.ai). The 5-hour one stops at 95% unless
@@ -11,7 +11,7 @@ When one is reached, the window stops its turn and every thread's, as /budget do
 /keepitgoin on carries on by itself when that window resets (app.plan_stop_over). Something you
 send yourself while past one goes ahead: that threshold is waived until its window resets.
 
-The plan's own readings decide: every reply's, from Jarvis and every thread, and get_usage's.
+The plan's own readings decide: every reply's, from Benji and every thread, and get_usage's.
 An estimate from tokens only stands in while none has come for a while (app.USAGE_STALE).
 
 Pure; the window keeps one StopAt and saves what to_settings() gives it.

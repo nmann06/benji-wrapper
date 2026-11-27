@@ -1,7 +1,7 @@
 import base64
 import os
 
-from jarvis_code import attach
+from benji_code import attach
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 20
 

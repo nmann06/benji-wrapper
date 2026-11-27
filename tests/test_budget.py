@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from jarvis_code import budget, stats
+from benji_code import budget, stats
 
 HAIKU = "claude-haiku-5-5"
 

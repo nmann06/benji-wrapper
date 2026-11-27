@@ -1,8 +1,8 @@
-"""Claude Code, running headless behind the Jarvis window.
+"""Claude Code, running headless behind the Benji window.
 
 `claude -p` with stream-json both ways: user messages go in on stdin, and everything Claude
 Code does comes back on stdout as JSON lines. Each side can also send the other control
-requests: Jarvis asks to interrupt, switch permission mode or read settings; Claude Code asks
+requests: Benji asks to interrupt, switch permission mode or read settings; Claude Code asks
 whether it may use a tool (`can_use_tool`), which the window answers with a dialog, and
 carries the MCP messages of servers the window hosts itself (`mcp_message`: the manager's tools).
 """
@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import time
 import uuid
+
+from . import names
 
 # Set by the Claude Code session a shell may be running inside. Inherited, they make the
 # engine think it is a child of that session (and CLAUDE_EFFORT overrides the user's effort).
@@ -41,10 +43,10 @@ def claude_path():
 
 
 def claude_command(command=None):
-    """The program to run as Claude Code: a test double, $JARVIS_CLAUDE, or `claude`."""
+    """The program to run as Claude Code: a test double, $BENJI_CLAUDE (or $JARVIS_CLAUDE), or `claude`."""
     if command:
         return list(command)
-    override = os.environ.get("JARVIS_CLAUDE")  # another Claude Code build, or a test double
+    override = names.env("CLAUDE")  # another Claude Code build, or a test double
     return shlex.split(override) if override else [claude_path()]
 
 
@@ -114,7 +116,7 @@ class Engine:
         self.disallowed_tools = list(disallowed_tools)
         self.sdk_mcp_servers = list(sdk_mcp_servers)
         self.on_mcp = on_mcp
-        self.env = dict(env or {})  # more variables for it (JARVIS_WINDOW, for its hooks)
+        self.env = dict(env or {})  # more variables for it (BENJI_WINDOW, for its hooks)
         self.command = command  # replaces `claude` (tests run a fake engine)
         self.log = open(log_path, "a", buffering=1) if log_path else None
         self.proc = None
@@ -189,7 +191,7 @@ class Engine:
         """A control request; returns Claude Code's response, or raises EngineError."""
         if not self.running:
             raise EngineError("Claude Code isn't running")
-        request_id = f"jarvis-{uuid.uuid4().hex[:12]}"
+        request_id = f"benji-{uuid.uuid4().hex[:12]}"
         future = asyncio.get_running_loop().create_future()
         future.add_done_callback(lambda f: f.cancelled() or f.exception())  # never "unretrieved"
         self._pending[request_id] = future
@@ -279,7 +281,7 @@ class Engine:
                 else:
                     await self.on_message(msg)
         except (ValueError, OSError) as e:  # a line past LINE_LIMIT, or the pipe broke
-            self.stderr.append(f"Jarvis stopped reading Claude Code: {e}")
+            self.stderr.append(f"Benji stopped reading Claude Code: {e}")
             self.proc.kill()
         # stdout has closed, so the process is on its way out (cancellation skips all this)
         self.returncode = await self.proc.wait()
@@ -310,10 +312,10 @@ class Engine:
             self._tasks.append(task)
             task.add_done_callback(self._tasks.remove)
             return
-        # Hook callbacks belong to SDK hosts; Jarvis registers none.
+        # Hook callbacks belong to SDK hosts; Benji registers none.
         await self._write({"type": "control_response", "response": {
             "subtype": "error", "request_id": msg.get("request_id"),
-            "error": f"Jarvis doesn't handle {request.get('subtype')}"}})
+            "error": f"Benji doesn't handle {request.get('subtype')}"}})
 
     async def _answer_mcp(self, request_id, request):
         message = request.get("message") or {}

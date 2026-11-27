@@ -1,4 +1,4 @@
-"""Hooks for private/, a gitignored package of extras next to jarvis_code that aren't part of
+"""Hooks for private/, a gitignored package of extras next to benji_code that aren't part of
 this repository (its own README.md says what's in it). Each hook calls the function of the same
 name in private/__init__.py, if there is one. Without private/, or without that function, a hook
 does nothing, so the window runs as published.

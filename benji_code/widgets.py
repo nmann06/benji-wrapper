@@ -1,4 +1,4 @@
-"""The pieces of the Jarvis window, top to bottom: the JARVIS banner, transcript entries,
+"""The pieces of the Benji window, top to bottom: the BENJI banner, transcript entries,
 spinner, task list, prompt, suggestion menu, footer, and the dialogs that take the prompt's
 place when Claude Code asks for permission or has a question."""
 
@@ -42,7 +42,7 @@ def elapsed(seconds):
 # Banner -------------------------------------------------------------------------------------
 
 class Banner(Static):
-    """JARVIS in blue where Claude Code has its orange mascot."""
+    """BENJI in blue where Claude Code has its orange mascot."""
 
     DEFAULT_CSS = "Banner { height: auto; padding: 1 0 0 1; }"
 
@@ -58,14 +58,14 @@ class Banner(Static):
         i = self.info
         width = self.size.width or 80
         lines = []
-        if theme.BIG_LETTERS and width >= len(theme.JARVIS_ROWS[0]) + 2:
-            for row, colour in zip(theme.JARVIS_ROWS, theme.GRADIENT):
+        if theme.BIG_LETTERS and width >= len(theme.NAME_ROWS[0]) + 2:
+            for row, colour in zip(theme.NAME_ROWS, theme.GRADIENT):
                 lines.append(Text(row, style=f"bold {colour}"))
-            lines.append(Text.assemble(("Just A Rather Vaguely Intelligent System", f"{theme.LABEL}"),
+            lines.append(Text.assemble((theme.TAGLINE, f"{theme.LABEL}"),
                                        ("  ·  Claude Code" + (f" v{i['version']}" if i.get("version") else ""),
                                         theme.ACCENT)))
         else:
-            lines.append(Text.assemble(("◆ J.A.R.V.I.S.", f"bold {theme.ACCENT}"),
+            lines.append(Text.assemble((f"◆ {theme.NAME}", f"bold {theme.ACCENT}"),
                                        ("  Claude Code", theme.LABEL)))
         lines.append(Text(""))
         lines.append(Text(theme.greeting(time.localtime().tm_hour), style="bold"))
@@ -82,18 +82,17 @@ class Banner(Static):
 
 
 class Splash(Static):
-    """The big JARVIS letters, on top of the page of conversations."""
+    """The big BENJI letters, on top of the page of conversations."""
 
     DEFAULT_CSS = "Splash { height: auto; padding: 1 0; }"
 
     def render(self):
-        if not theme.BIG_LETTERS or (self.size.width or 80) < len(theme.JARVIS_ROWS[0]) + 2:
-            return Text("◆ J.A.R.V.I.S.", style=f"bold {theme.ACCENT}", justify="center")
+        if not theme.BIG_LETTERS or (self.size.width or 80) < len(theme.NAME_ROWS[0]) + 2:
+            return Text(f"◆ {theme.NAME}", style=f"bold {theme.ACCENT}", justify="center")
         lines = [Text(row, style=f"bold {colour}", justify="center")
-                 for row, colour in zip(theme.JARVIS_ROWS, theme.GRADIENT)]
+                 for row, colour in zip(theme.NAME_ROWS, theme.GRADIENT)]
         lines.append(Text(""))
-        lines.append(Text("Just A Rather Vaguely Intelligent System", style=theme.LABEL,
-                          justify="center"))
+        lines.append(Text(theme.TAGLINE, style=theme.LABEL, justify="center"))
         return Group(*lines)
 
 
@@ -138,7 +137,7 @@ def clock(at=None):
 
 class Entry(Horizontal):
     """One thing in the transcript: a glyph in a two-column gutter, then the body (and, for
-    what you and Jarvis say, the time it was said)."""
+    what you and Benji say, the time it was said)."""
 
     DEFAULT_CSS = f"""
     Entry {{ height: auto; margin-top: 1; }}
@@ -231,7 +230,7 @@ class UserEntry(Entry):
 
 
 class AssistantEntry(Entry):
-    """Jarvis's words, as Markdown, streamed in as they arrive."""
+    """Benji's words, as Markdown, streamed in as they arrive."""
 
     def __init__(self, text="", at=None):
         self.text = text
@@ -875,11 +874,11 @@ class HRule(Static):
 
 
 class PromptInput(TextArea):
-    """The prompt. Enter sends (queued while Jarvis is busy; ctrl+x s, handled by the app,
+    """The prompt. Enter sends (queued while Benji is busy; ctrl+x s, handled by the app,
     sends now);
     shift+enter, \\+Enter, ctrl+j or alt+enter start a new line (shift+enter only where the terminal
     sends it apart from Enter: Windows Terminal needs a sendInput "\\n" key, see docs/terminal.md
-    in ~/jarvis); ctrl+v or alt+v paste an image from the clipboard; the arrows walk
+    in ~/benji); ctrl+v or alt+v paste an image from the clipboard; the arrows walk
     the suggestion menu when it's open and the prompt history from the first or last row on screen."""
 
     DEFAULT_CSS = f"""
@@ -898,7 +897,7 @@ class PromptInput(TextArea):
 
     def __init__(self, **kw):
         super().__init__(soft_wrap=True, compact=True, highlight_cursor_line=False,
-                         placeholder='Ask Jarvis anything, or try "/help"', **kw)
+                         placeholder='Ask Benji anything, or try "/help"', **kw)
 
     async def _on_key(self, event):
         app = self.app
@@ -1412,7 +1411,7 @@ class Picker(Dialog):
 
 
 class SessionsPage(Screen):
-    """The conversations, on a page of their own: JARVIS on top, the list (a Picker) below,
+    """The conversations, on a page of their own: BENJI on top, the list (a Picker) below,
     as many rows as fit."""
 
     DEFAULT_CSS = f"""

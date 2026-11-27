@@ -1,5 +1,5 @@
 """A stand-in for `claude -p` in stream-json mode, for testing the window without spending
-anything: it answers the control requests Jarvis sends and plays a scripted turn for each
+anything: it answers the control requests Benji sends and plays a scripted turn for each
 prompt, picked by a keyword in it (hello, think, edit, question, plan, agent, slow, very slow, long command,
 delegate: /manager's coordinator starting two threads through the window's MCP server; split:
 starting a manager thread, which delegates; limited: starting a thread that hits the usage limit;
@@ -189,7 +189,7 @@ def turn(prompt, message_uuid=None):
             reply = mcp("manager", "tools/call", {"name": "start_thread", "arguments": args}, 51)
             tool_result("toolu_first", reply["result"]["content"])
         stream_text(mid, 1, "A thread has the first part.")
-    elif "say line:" in p and "say" in window_tools:  # picks what Jarvis speaks: "say line: <kind> <the line>"
+    elif "say line:" in p and "say" in window_tools:  # picks what Benji speaks: "say line: <kind> <the line>"
         kind, line = prompt.split("say line:", 1)[1].strip().split(" ", 1)
         args = {"kind": kind, "line": line}
         tool_use(mid, "toolu_say", "mcp__window__say", args)
@@ -458,8 +458,8 @@ def print_mode(prompt):
 
 
 MCP = [
-    {"name": "claude.ai Jarvis", "status": "connected", "scope": "claudeai", "source": "claudeai",
-     "serverInfo": {"name": "jarvis", "version": "1.0"},
+    {"name": "claude.ai Benji", "status": "connected", "scope": "claudeai", "source": "claudeai",
+     "serverInfo": {"name": "benji", "version": "1.0"},
      "config": {"type": "claudeai-proxy", "url": "https://hyde.example.ts.net/mcp/SECRET-TOKEN"},
      "tools": [{"name": "get_weather", "annotations": {"readOnly": True}}, {"name": "add_note", "annotations": {}}]},
     {"name": "claude.ai Gmail", "status": "needs-auth", "scope": "claudeai", "source": "claudeai", "config": {}},
@@ -480,7 +480,7 @@ USAGE = {
                                     {"pct": 28, "title": "Run /plugin-authoring on a cheaper model"}],
                 "fix": {"keys": ["skill"], "messages": ["Make the plugin-authoring skill cheaper."]},
                 "skills": [{"name": "plugin-authoring", "pct": 28}],
-                "mcp_servers": [{"name": "claude.ai Jarvis", "pct": 1}]},
+                "mcp_servers": [{"name": "claude.ai Benji", "pct": 1}]},
         "week": {"request_count": 2007, "session_count": 51,
                  "recommendations": [{"pct": 68, "title": "Start fresh when you switch tasks"}],
                  "fix": {}, "skills": [{"name": "claude-api", "pct": 23}]}},
@@ -499,7 +499,7 @@ def waiting(prompts):
 
 
 def main():
-    log(json.dumps({"argv": sys.argv[1:], "window": os.environ.get("JARVIS_WINDOW")}))
+    log(json.dumps({"argv": sys.argv[1:], "window": os.environ.get("BENJI_WINDOW")}))
     if "--session-id" in sys.argv:  # a new conversation with the id it was given
         state["session"] = sys.argv[sys.argv.index("--session-id") + 1]
     if len(sys.argv) > 2 and sys.argv[1] == "-p" and not sys.argv[2].startswith("--"):

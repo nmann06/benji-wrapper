@@ -4,11 +4,11 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-# A child that times out on a process, as claude_print, jarvis_settings.run and the rest do,
+# A child that times out on a process, as claude_print, benji_settings.run and the rest do,
 # then lets the loop close. Python reports a process that wasn't waited for only at exit.
 CHILD = """
 import asyncio, sys
-from jarvis_code.engine import reap
+from benji_code.engine import reap
 
 async def main(cleanup):
     proc = await asyncio.create_subprocess_exec(

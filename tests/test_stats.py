@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from jarvis_code import stats
+from benji_code import stats
 
 TODAY = dt.date(2026, 10, 29)
 

@@ -1,4 +1,4 @@
-from jarvis_code import colour, theme
+from benji_code import colour, theme
 
 
 def rgb(hex_colour):

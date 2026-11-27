@@ -15,9 +15,9 @@ from rich.console import Console
 from textual import events
 from textual.widget import Widget
 
-from jarvis_code import app as app_module, sessions, theme
-from jarvis_code.app import JarvisApp, Options
-from jarvis_code.widgets import (AssistantEntry, NoticeEntry, Picker, PromptInput, SessionsPage, Splash, ThinkingEntry,
+from benji_code import app as app_module, sessions, theme
+from benji_code.app import BenjiApp, Options
+from benji_code.widgets import (AssistantEntry, NoticeEntry, Picker, PromptInput, SessionsPage, Splash, ThinkingEntry,
                                  ToolEntry, UnqueueButton, UserEntry, clock)
 
 FAKE = [sys.executable, os.path.join(os.path.dirname(__file__), "fake_claude.py")]
@@ -29,9 +29,12 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(sessions, "HISTORY", str(tmp_path / "history.jsonl"))
     monkeypatch.setattr(sessions, "PROJECTS", str(tmp_path / "projects"))
     monkeypatch.setenv("FAKE_CLAUDE_LOG", str(tmp_path / "sent.jsonl"))
-    monkeypatch.setattr(app_module, "SETTINGS", str(tmp_path / "jarvis-window.json"))
-    monkeypatch.setattr(sessions, "MANAGERS", str(tmp_path / "jarvis-manager"))
-    monkeypatch.setattr(sessions, "FINISHED", str(tmp_path / "jarvis-finished.json"))
+    monkeypatch.setattr(app_module, "SETTINGS", str(tmp_path / "benji-window.json"))
+    monkeypatch.setattr(sessions, "MANAGERS", str(tmp_path / "benji-manager"))
+    monkeypatch.setattr(sessions, "FINISHED", str(tmp_path / "benji-finished.json"))
+    monkeypatch.setattr(app_module, "OLD_SETTINGS", str(tmp_path / "jarvis-window.json"))
+    monkeypatch.setattr(sessions, "OLD_MANAGERS", str(tmp_path / "jarvis-manager"))
+    monkeypatch.setattr(sessions, "OLD_FINISHED", str(tmp_path / "jarvis-finished.json"))
     (tmp_path / "notes.txt").write_text("alpha\n")
     return tmp_path
 
@@ -43,7 +46,7 @@ def permission_responses(home):
 
 
 def make(home, **kw):
-    return JarvisApp(Options(cwd=str(home), engine_command=FAKE, **kw))
+    return BenjiApp(Options(cwd=str(home), engine_command=FAKE, **kw))
 
 
 async def until(pilot, condition, timeout=8.0):
@@ -265,7 +268,7 @@ async def test_ctrl_x_s_marks_a_call_it_cuts_off_without_asking_what_to_do(home)
         await pilot.press("escape")
         await until(pilot, lambda: not app.busy)
         notices = [text_of(n.renderable) for n in entries(app, NoticeEntry)]
-        assert any("Interrupted · What should Jarvis do instead?" in n for n in notices)
+        assert any("Interrupted · What should Benji do instead?" in n for n in notices)
 
 
 async def test_ctrl_x_then_another_key_types_it(home):
@@ -279,10 +282,15 @@ async def test_ctrl_x_then_another_key_types_it(home):
 
 
 def test_starts_in_auto_mode(monkeypatch):
-    from jarvis_code.__main__ import parse
+    from benji_code.__main__ import parse
+    monkeypatch.delenv("BENJI_MODE", raising=False)
     monkeypatch.delenv("JARVIS_MODE", raising=False)
     assert parse([]).mode == "auto"
     assert parse(["--mode", "default"]).mode == "default"
+    monkeypatch.setenv("JARVIS_MODE", "plan")  # the old name still works
+    assert parse([]).mode == "plan"
+    monkeypatch.setenv("BENJI_MODE", "default")
+    assert parse([]).mode == "default"
 
 
 async def test_escape_interrupts(home):
@@ -652,7 +660,7 @@ async def test_mute_flags_the_window_for_the_hook(home, monkeypatch):
         await send(pilot, "/mute")
         await until(pilot, lambda: flag.exists())
         assert "muted" in app.footer.right
-        assert any("Muted: Jarvis won't say when this window finishes" in text_of(n.renderable)
+        assert any("Muted: Benji won't say when this window finishes" in text_of(n.renderable)
                    for n in entries(app, NoticeEntry) if not isinstance(n.renderable, Widget))
         await send(pilot, "/mute")
         await until(pilot, lambda: not flag.exists())
@@ -672,7 +680,7 @@ async def test_computer_says_where_the_window_runs(home):
 
 
 async def test_tmux_outside_tmux_says_why(home, monkeypatch):
-    for var in ("TMUX", "JARVIS_TMUX", "SSH_CONNECTION", "SSH_TTY", "JARVIS_NO_TMUX"):
+    for var in ("TMUX", "BENJI_TMUX", "JARVIS_TMUX", "SSH_CONNECTION", "SSH_TTY", "BENJI_NO_TMUX", "JARVIS_NO_TMUX"):
         monkeypatch.delenv(var, raising=False)
     app = make(home)
     async with app.run_test(size=SIZE) as pilot:
@@ -681,9 +689,13 @@ async def test_tmux_outside_tmux_says_why(home, monkeypatch):
         await until(pilot, lambda: any("isn't over ssh" in text_of(n.renderable) for n in entries(app, NoticeEntry)))
 
 
-async def test_tmux_detaches_its_session(home, monkeypatch):
-    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/jarvis,4242,0")
-    monkeypatch.setenv("JARVIS_TMUX", "jarvis-3")
+@pytest.mark.parametrize("socket, var, name", [("benji", "BENJI_TMUX", "benji-3"),
+                                               ("jarvis", "JARVIS_TMUX", "jarvis-3")])  # from before the rename
+async def test_tmux_detaches_its_session(home, monkeypatch, socket, var, name):
+    for old in ("BENJI_TMUX", "JARVIS_TMUX"):
+        monkeypatch.delenv(old, raising=False)
+    monkeypatch.setenv("TMUX", f"/tmp/tmux-1000/{socket},4242,0")
+    monkeypatch.setenv(var, name)
     monkeypatch.setattr(app_module.detach, "hint", lambda exclude=None: None)
     ran = home / "tmux-args"
     fake = home / "tmux"
@@ -695,8 +707,8 @@ async def test_tmux_detaches_its_session(home, monkeypatch):
         await ready(pilot)
         await send(pilot, "/tmux")
         await until(pilot, lambda: ran.exists())
-        assert ran.read_text().split() == ["-L", "jarvis", "detach-client", "-s", "=jarvis-3"]
-        assert any("type jarvis attach" in " ".join(text_of(n.renderable).split()) for n in entries(app, NoticeEntry))
+        assert ran.read_text().split() == ["-L", socket, "detach-client", "-s", f"={name}"]
+        assert any("type benji attach" in " ".join(text_of(n.renderable).split()) for n in entries(app, NoticeEntry))
 
 
 async def test_resume_shows_saved_conversation(home):
@@ -739,7 +751,7 @@ async def test_ctrl_c_twice_exits(home):
 
 
 async def test_engine_that_dies_is_reported(home):
-    app = JarvisApp(Options(cwd=str(home), engine_command=[sys.executable, "-c", "import sys; sys.exit(3)"]))
+    app = BenjiApp(Options(cwd=str(home), engine_command=[sys.executable, "-c", "import sys; sys.exit(3)"]))
     async with app.run_test(size=SIZE) as pilot:
         await until(pilot, lambda: app.engine_state == "stopped")
         assert any("Couldn't start Claude Code" in text_of(n.renderable) for n in entries(app, NoticeEntry))
@@ -937,7 +949,7 @@ async def test_tab_title_ticks_when_a_turn_finishes(home):
     app = make(home)
     async with app.run_test(size=SIZE) as pilot:
         await ready(pilot)
-        assert app.title_shown in (None, "Jarvis")
+        assert app.title_shown in (None, "Benji")
         await send(pilot, "hello")
         await until(pilot, lambda: not app.busy and replies(app))
         assert app.title_shown.startswith("✓ ")
@@ -1062,7 +1074,7 @@ async def test_right_arrow_opens_the_picked_conversation(home, monkeypatch):
 
 async def test_ctrl_backspace_deletes_a_word(home, monkeypatch):
     from textual import events
-    from jarvis_code import app as app_module
+    from benji_code import app as app_module
     monkeypatch.setattr(app_module, "ERASE_IS_DELETE", True)
     app = make(home)
     async with app.run_test(size=SIZE) as pilot:
@@ -1083,7 +1095,7 @@ async def test_ctrl_backspace_deletes_a_word(home, monkeypatch):
 
 
 async def test_usage_keeps_up_with_other_windows_and_the_5_hour_reset(home, monkeypatch):
-    from jarvis_code import app as app_module
+    from benji_code import app as app_module
     monkeypatch.setattr(app_module, "USAGE_REFRESH", 0.3)
     asked = lambda: sum(1 for m in sent(home) if m.get("request", {}).get("subtype") == "get_usage")
     app = make(home)
@@ -1109,7 +1121,7 @@ async def test_default_usage_sets_the_effort_new_windows_start_with(home):
         await until(pilot, lambda: any(m.get("message", {}).get("content") == "/effort medium" for m in sent(home)))
         await until(pilot, lambda: not app.busy)
         await send(pilot, "/default-usage max")  # not on this window's model: only new windows
-        await until(pilot, lambda: json.loads((home / "jarvis-window.json").read_text()) == {"default_effort": "max"})
+        await until(pilot, lambda: json.loads((home / "benji-window.json").read_text()) == {"default_effort": "max"})
         assert not any(m.get("message", {}).get("content") == "/effort max" for m in sent(home))
         await send(pilot, "/default-usage loud")
         await until(pilot, lambda: (app.footer.flash_text or "").startswith("Usage: /default-usage"))
@@ -1124,7 +1136,7 @@ async def test_default_usage_sets_the_effort_new_windows_start_with(home):
     async with app.run_test(size=SIZE) as pilot:
         await ready(pilot)
         await send(pilot, "/default-usage off")
-        await until(pilot, lambda: json.loads((home / "jarvis-window.json").read_text()) == {"default_effort": None})
+        await until(pilot, lambda: json.loads((home / "benji-window.json").read_text()) == {"default_effort": None})
     assert make(home).effort_override is None
 
 
@@ -1141,10 +1153,10 @@ async def test_keepitgoin_carries_on_when_the_usage_limit_resets(home):
 
         await send(pilot, "/keepitgoin")
         await until(pilot, lambda: not app.keep_going)
-        assert json.loads((home / "jarvis-window.json").read_text()) == {"keep_going": False}
+        assert json.loads((home / "benji-window.json").read_text()) == {"keep_going": False}
         await send(pilot, "hit the limit")
         await until(pilot, lambda: app.stalled is not None and not app.busy)
-        await pilot.pause(2.5)  # the limit resets, and Jarvis waits
+        await pilot.pause(2.5)  # the limit resets, and Benji waits
         assert prompts().count(app_module.KEEP_GOING_PROMPT) == 1
         await send(pilot, "/keepitgoin on")  # turned back on after the reset: carries on now
         await until(pilot, lambda: prompts().count(app_module.KEEP_GOING_PROMPT) == 2)
@@ -1674,7 +1686,7 @@ async def test_compact_has_no_big_letters(home, monkeypatch):
     async with app.run_test(size=SIZE) as pilot:
         await ready(pilot)
         shown = text_of(app.banner.render(), 120)
-        assert "██" not in shown and "J.A.R.V.I.S." in shown
+        assert "██" not in shown and "◆ BENJI" in shown and "Vaguely" not in shown
         assert "██" not in text_of(Splash().render(), 120)
 
 
@@ -1691,7 +1703,7 @@ async def test_rename_titles_the_terminal_window_too(home):
                    if m.get("type") == "user")
 
 
-async def test_jarvis_turns_manager_mode_on_for_a_big_job(home):
+async def test_benji_turns_manager_mode_on_for_a_big_job(home):
     app = make(home)
     async with app.run_test(size=(140, 40)) as pilot:
         await ready(pilot)
@@ -1726,14 +1738,14 @@ async def test_manager_auto_off_leaves_it_to_you(home):
 def cheap_plan(home):
     """A 5-hour window that $0.001 of API-priced tokens is 1% of: one of fake_claude's costly
     calls (10k Haiku input tokens) each."""
-    (home / "jarvis-window.json").write_text(json.dumps({"budget_rate": {"dollars": 0.001, "percent": 1}}))
+    (home / "benji-window.json").write_text(json.dumps({"budget_rate": {"dollars": 0.001, "percent": 1}}))
 
 
 def notices(app):
     return [text_of(e.renderable) for e in entries(app, NoticeEntry) if not isinstance(e.renderable, Widget)]
 
 
-async def test_budget_stops_jarvis_once_the_task_has_used_it(home):
+async def test_budget_stops_benji_once_the_task_has_used_it(home):
     cheap_plan(home)
     app = make(home)
     async with app.run_test(size=(160, 40)) as pilot:
@@ -1752,7 +1764,7 @@ async def test_budget_stops_jarvis_once_the_task_has_used_it(home):
         await until(pilot, lambda: not app.busy)
         assert any((m.get("request") or {}).get("subtype") == "interrupt" for m in sent(home))
         reached = next(n for n in notices(app) if "Budget reached" in n)
-        assert "of the 5-hour window (the budget was 5%)" in reached and "Stopping Jarvis" in reached
+        assert "of the 5-hour window (the budget was 5%)" in reached and "Stopping Benji" in reached
         # Each costly call is 1%: it stops on the call that reaches 5%, not at the turn's end.
         assert 5 <= float(re.search(r"used ~([\d.]+)%", reached).group(1)) < 6
         assert "That was costly." not in replies(app)
@@ -1770,7 +1782,7 @@ async def test_budget_stops_jarvis_once_the_task_has_used_it(home):
 
 
 async def test_budget_ends_with_the_task_and_off_clears_it(home, monkeypatch):
-    from jarvis_code import budget
+    from benji_code import budget
     monkeypatch.setattr(budget, "IDLE_GRACE", 0.3)
     app = make(home)
     async with app.run_test(size=(160, 40)) as pilot:
@@ -1821,7 +1833,7 @@ async def test_budget_counts_every_thread_and_stops_them_all(home):
 
 
 async def test_budget_learns_the_rate_from_how_far_the_plan_moved(home, monkeypatch):
-    from jarvis_code import budget
+    from benji_code import budget
     spans = []
     monkeypatch.setattr(budget, "spend_between", lambda start, end: spans.append((start, end)) or 2.0)
     app = make(home)
@@ -1831,9 +1843,9 @@ async def test_budget_learns_the_rate_from_how_far_the_plan_moved(home, monkeypa
         spent = budget.Budget(10, app.meter, 0.21, five_hour=52, window_end=app.session_ends + 0.4)
         spent.state = "running"
         app.observe(spent)  # the task is over; the next reading says the plan moved 10 points
-        await until(pilot, lambda: "budget_rate" in (home / "jarvis-window.json").read_text()
-                    if (home / "jarvis-window.json").exists() else False)
-        saved = json.loads((home / "jarvis-window.json").read_text())["budget_rate"]
+        await until(pilot, lambda: "budget_rate" in (home / "benji-window.json").read_text()
+                    if (home / "benji-window.json").exists() else False)
+        saved = json.loads((home / "benji-window.json").read_text())["budget_rate"]
         assert saved == {"dollars": 23.0, "percent": 110.0, "tasks": 1} and spans[0][0] == spent.started
         assert "learned from 1 task on this computer" in app.budget_status()
 
@@ -1862,7 +1874,7 @@ def plan(home, epoch, five_hour, ends_in=3600, **more):
 
 @pytest.fixture
 def epoch(home, monkeypatch):
-    from jarvis_code import manager, stopat
+    from benji_code import manager, stopat
     epoch = Clock()
     for module in (app_module, stopat, manager):
         monkeypatch.setattr(module, "time", epoch)
@@ -1906,12 +1918,12 @@ async def test_stop_at_overnight_uses_all_of_one_window_then_95_of_each(home, ep
         await read_plan(pilot, 90)
         await send(pilot, "/stop-at once 100")
         await until(pilot, lambda: "stops at 100% this window" in app.footer.right)
-        assert json.loads((home / "jarvis-window.json").read_text())["stop_at"]["once"]["percent"] == 100
+        assert json.loads((home / "benji-window.json").read_text())["stop_at"]["once"]["percent"] == 100
         await send(pilot, "costly")
         # Window 1: all of it. The reading said 90%; each call of the turn is 1% more.
         await until(pilot, lambda: len(stops(app)) == 1 and not app.busy)
         assert "5-hour usage at ~" in stops(app)[0] and "(stop-at 100% this window)" in stops(app)[0]
-        assert "Stopping Jarvis" in stops(app)[0] and "carries on at" in stops(app)[0]
+        assert "Stopping Benji" in stops(app)[0] and "carries on at" in stops(app)[0]
         assert 100 <= stopped_at(stops(app)[0]) < 101
         assert "stopped at 5-hour 100% · keeps going" in app.footer.right
         # Window 2: the one-time stop is over, so 95% of it (85% was used elsewhere already).
@@ -1919,7 +1931,7 @@ async def test_stop_at_overnight_uses_all_of_one_window_then_95_of_each(home, ep
         await until(pilot, lambda: len(stops(app)) == 2 and not app.busy)
         assert sum(p.endswith(app_module.KEEP_GOING_PROMPT) for p in prompts()) == 1
         assert "(stop-at 95%)" in stops(app)[1] and 95 <= stopped_at(stops(app)[1]) < 96
-        assert app.stop_at.once is None and json.loads((home / "jarvis-window.json").read_text())["stop_at"] is None
+        assert app.stop_at.once is None and json.loads((home / "benji-window.json").read_text())["stop_at"] is None
         # Window 3: 95% again.
         await next_window(pilot, epoch, 88)
         await until(pilot, lambda: len(stops(app)) == 3 and not app.busy)
@@ -1990,11 +2002,11 @@ async def test_what_you_send_goes_past_the_stop_at_threshold(home, epoch):
         assert "Weekly usage at ~40% (stop-at 40%)" in stops(app)[0]
         await send(pilot, "/stop-at week off")
         await until(pilot, lambda: app.stop_at.limits["seven_day"] is None)
-        assert json.loads((home / "jarvis-window.json").read_text())["stop_at"] == {"seven_day": False}
+        assert json.loads((home / "benji-window.json").read_text())["stop_at"] == {"seven_day": False}
         await send(pilot, "/stop-at 5h 101")
         await until(pilot, lambda: (app.footer.flash_text or "").startswith("Usage: /stop-at"))
         await send(pilot, "/stop-at")
-        await until(pilot, lambda: any("Jarvis stops at: 5-hour 95%, waived until it resets; weekly off" in n
+        await until(pilot, lambda: any("Benji stops at: 5-hour 95%, waived until it resets; weekly off" in n
                                        for n in notices(app)))
 
 
@@ -2207,7 +2219,7 @@ async def test_dialogs_wait_their_turn_and_the_hidden_prompt_sends_nothing(home)
         assert not [m for m in sent(home) if m.get("type") == "user"]
 
 
-# --unattended, --name, --session-id, --append-system-prompt, --disallowed-tools (Jarvis's local tasks)
+# --unattended, --name, --session-id, --append-system-prompt, --disallowed-tools (Benji's local tasks)
 
 def first_argv(home):
     return next(m["argv"] for m in sent(home) if "argv" in m)

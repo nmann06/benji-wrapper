@@ -8,7 +8,7 @@ import re
 from textual.app import App
 from textual.widget import Widget
 
-from jarvis_code import app as app_module, jarvis_settings, panels, widgets
+from benji_code import app as app_module, benji_settings, panels, widgets
 
 # Set or overridden on purpose (open_url: links in replies open, or are copied over ssh).
 INTENDED = {"display", "render", "compose", "theme", "text", "open_url"}
@@ -17,7 +17,7 @@ INTENDED = {"display", "render", "compose", "theme", "text", "open_url"}
 def our_names(cls):
     names = set()
     for klass in cls.__mro__:
-        if not klass.__module__.startswith("jarvis_code"):
+        if not klass.__module__.startswith("benji_code"):
             break
         source = inspect.getsource(klass)
         names |= set(re.findall(r"self\.([a-z_]+)\s*=", source))
@@ -26,14 +26,14 @@ def our_names(cls):
 
 
 def test_no_widget_shadows_textual():
-    for module in (widgets, panels, jarvis_settings):
+    for module in (widgets, panels, benji_settings):
         for _, cls in inspect.getmembers(module, inspect.isclass):
             if issubclass(cls, Widget) and cls.__module__ == module.__name__:
-                base = next(k for k in cls.__mro__ if not k.__module__.startswith("jarvis_code"))
+                base = next(k for k in cls.__mro__ if not k.__module__.startswith("benji_code"))
                 clashes = {n for n in our_names(cls) if hasattr(base, n) or hasattr(Widget, n)} - INTENDED
                 assert not clashes, f"{cls.__name__} shadows Textual's {sorted(clashes)}"
 
 
 def test_app_does_not_shadow_textual():
-    clashes = {n for n in our_names(app_module.JarvisApp) if hasattr(App, n)} - INTENDED
-    assert not clashes, f"JarvisApp shadows Textual's {sorted(clashes)}"
+    clashes = {n for n in our_names(app_module.BenjiApp) if hasattr(App, n)} - INTENDED
+    assert not clashes, f"BenjiApp shadows Textual's {sorted(clashes)}"

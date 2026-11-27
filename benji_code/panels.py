@@ -1,8 +1,8 @@
-"""Claude Code's interactive menus, drawn in Jarvis blue where the prompt was: the Settings
+"""Claude Code's interactive menus, drawn in Benji blue where the prompt was: the Settings
 panel (Status, Config, Usage and Stats tabs, opened by /status, /config, /usage and /stats)
 and the MCP menu (/mcp).
 
-The data comes from the window (JarvisApp's panel_* methods, which ask Claude Code), so
+The data comes from the window (BenjiApp's panel_* methods, which ask Claude Code), so
 these only draw and take keys. Both resolve self.result when they close.
 """
 

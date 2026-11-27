@@ -64,7 +64,7 @@ VALUE_NAMES = {
     "workflowSizeGuideline": {"small": "small (default)"},
 }
 
-# Changes that only matter to Claude Code's own terminal screen, not to the Jarvis window.
+# Changes that only matter to Claude Code's own terminal screen, not to the Benji window.
 TERMINAL_ONLY = {"tips", "reduceMotion", "progressBar", "turnDuration", "copyFullResponse",
                  "copyOnSelect", "autoScroll", "defaultToAgentsView", "leftArrowOpensAgents",
                  "theme", "editor", "prStatus", "timeFormat"}

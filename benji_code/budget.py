@@ -188,7 +188,7 @@ class Budget:
         return now - self.idle_since >= IDLE_GRACE
 
     def context(self):
-        """A line for Jarvis with each prompt and thread update, so it plans within the budget."""
+        """A line for Benji with each prompt and thread update, so it plans within the budget."""
         return (f"<budget>This task has a budget of {pct(self.limit)} of the owner's 5-hour plan window; "
                 f"about {pct(self.used)} is used so far, {pct(self.left)} left. When it runs out, the window "
                 "stops you and every thread. Plan to finish within it: cheaper models and fewer threads where "

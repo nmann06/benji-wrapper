@@ -1,7 +1,7 @@
-"""The line Jarvis speaks when this window's Claude finishes or needs the owner.
+"""The line Benji speaks when this window's Claude finishes or needs the owner.
 
 Claude picks it with the window's own tool, mcp__window__say(kind, line). The window checks it
-(clean) and leaves it in a file for the hook (~/jarvis/deploy/claude-hook.py), named for the
+(clean) and leaves it in a file for the hook (~/benji/deploy/claude-hook.py), named for the
 Claude Code session so a coordinator, its threads and other windows never share one. The hook
 checks it again, says it once and deletes it. Without a line the hook says its usual one.
 """
@@ -9,14 +9,14 @@ checks it again, says it once and deletes it. Without a line the hook says its u
 import os
 import re
 
-DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "jarvis-claude", "say")
+DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "benji-claude", "say")
 KINDS = ("done", "need")  # done: the turn is ending; need: a question, plan or permission waits on the owner
 MAX_CHARS, MAX_WORDS = 80, 12
 
 PROMPT = ("After real work, call mcp__window__say(kind=done) before your final reply; before a question, plan "
           "or tool call that waits on the owner, call it alone first with kind=need.")
 TOOL = {"name": "say", "_meta": {"anthropic/alwaysLoad": True},
-        "description": "Choose what Jarvis says aloud when your turn ends (done) or waits on the owner (need). One "
+        "description": "Choose what Benji says aloud when your turn ends (done) or waits on the owner (need). One "
                        "plain sentence, at most 12 words, like \"The alarm fix is done, all tests pass\" or \"I need "
                        "you to pick a Mandarin voice\". No code, paths or secrets. Used once, for this turn only.",
         "inputSchema": {"type": "object", "required": ["kind", "line"], "properties": {
@@ -82,9 +82,9 @@ def say(session, kind, line, working=False):
         return "This conversation has no id yet; nothing to say.", True
     line, problem = clean(line)
     if problem:
-        return f"Not spoken: {problem}. Jarvis will say its usual line.", True
+        return f"Not spoken: {problem}. Benji will say its usual line.", True
     if kind == "done" and working:
-        return "Threads are still working, so this isn't finished; Jarvis will say its usual line.", True
+        return "Threads are still working, so this isn't finished; Benji will say its usual line.", True
     try:
         save(session, kind, line)
     except OSError as e:

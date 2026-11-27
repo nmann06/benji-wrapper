@@ -1,4 +1,4 @@
-"""/colour: the whole window in another colour than Jarvis blue.
+"""/colour: the whole window in another colour than Benji blue.
 
 Everything is drawn in theme.py's blues, so rather than a second palette for every widget the
 window turns those blues into the chosen colour on the way to the terminal (Painter, wrapped
@@ -11,11 +11,11 @@ import colorsys
 import re
 from functools import lru_cache
 
-BLUE = 205  # the hue of Jarvis's blues (theme.ACCENT and the rest), in degrees
-BAND = (175, 245)  # hues that count as Jarvis's blues: cyan through to periwinkle
+BLUE = 205  # the hue of Benji's blues (theme.ACCENT and the rest), in degrees
+BAND = (175, 245)  # hues that count as Benji's blues: cyan through to periwinkle
 MIN_SATURATION = 0.06  # greys stay grey
 
-# name: the hue Jarvis's blue becomes, or None for grey. In the order /colour lists them.
+# name: the hue Benji's blue becomes, or None for grey. In the order /colour lists them.
 COLOURS = {"blue": BLUE, "cyan": 188, "teal": 168, "green": 135, "yellow": 52, "orange": 30,
            "red": 2, "pink": 330, "purple": 275, "dark-purple": 272, "grey": None}
 # Lightness scaled by this for the vivid colours (accents, the letters), less for greyish ones, so
@@ -57,7 +57,7 @@ def _from_256(index):
     if 16 <= index <= 231:
         index -= 16
         return CUBE[index // 36], CUBE[index // 6 % 6], CUBE[index % 6]
-    return None  # the 16 terminal colours and the grey ramp: never Jarvis blue
+    return None  # the 16 terminal colours and the grey ramp: never Benji blue
 
 
 def _to_256(rgb):

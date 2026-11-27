@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The Benji window in grey, with a one-line J.A.R.V.I.S. on top instead of the big letters.
+# Takes benji's options too (-c, -r, --model...).
+here="$(dirname "$(readlink -f "$0")")"
+exec "$here/benji-code" --colour grey --compact "$@"

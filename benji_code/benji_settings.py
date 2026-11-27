@@ -1,18 +1,17 @@
-"""/jarvis settings: the settings of Jarvis itself (the voice assistant in ~/jarvis on hyde), on
-a page of their own like the conversations: JARVIS on top, the categories in a row, a search
+"""/benji settings: the settings of Benji itself (the voice assistant in ~/benji on hyde), on
+a page of their own like the conversations: BENJI on top, the categories in a row, a search
 box, and the settings of the category, or every match while searching.
 
-The settings come from Jarvis (`python -m jarvis.settings list`, which knows each one's
+The settings come from Benji (`python -m benji.settings list`, which knows each one's
 category, kind, default and what it does) and are changed through it (`set KEY VALUE`), so this
-only draws and takes keys. On hyde it runs ~/jarvis's own Python; elsewhere (the Windows
-laptop) it runs there over ssh, to the host in JARVIS_HYDE. Secrets are never sent here, only
-whether they're set. Most changes apply once Jarvis restarts (ctrl+r, or asked on leaving);
-do not disturb applies at once.
+only draws and takes keys. On hyde it runs ~/benji's own Python; elsewhere (the Windows
+laptop) it runs there over ssh, to the host in BENJI_HYDE (or JARVIS_HYDE). Secrets are never
+sent here, only whether they're set. Most changes apply once Benji restarts (ctrl+r, or asked
+on leaving); do not disturb applies at once.
 """
 
 import asyncio
 import json
-import os
 import shlex
 import sys
 from pathlib import Path
@@ -21,40 +20,40 @@ from rich.console import Group
 from rich.text import Text
 from textual.screen import Screen
 
-from . import theme
+from . import names, theme
 from .engine import reap
 from .panels import Panel, dim
 from .widgets import Splash
 
-JARVIS = Path.home() / "jarvis"
+BENJI = Path.home() / "benji"
 ALL = "All"
 
 
 def command(*args):
-    """argv for `python -m jarvis.settings args` and the folder to run it in, or None if
-    there's no Jarvis here and no JARVIS_HYDE to reach it on."""
-    python = JARVIS / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    """argv for `python -m benji.settings args` and the folder to run it in, or None if
+    there's no Benji here and no BENJI_HYDE (or JARVIS_HYDE) to reach it on."""
+    python = BENJI / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     if python.exists():
-        return [str(python), "-m", "jarvis.settings", *args], str(JARVIS)
-    host = os.environ.get("JARVIS_HYDE")
+        return [str(python), "-m", "benji.settings", *args], str(BENJI)
+    host = names.env("HYDE")
     if host:
-        remote = "cd ~/jarvis && .venv/bin/python -m jarvis.settings " + " ".join(map(shlex.quote, args))
+        remote = "cd ~/benji && .venv/bin/python -m benji.settings " + " ".join(map(shlex.quote, args))
         return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, remote], None
     return None
 
 
 async def run(*args, timeout=30):
-    """What jarvis.settings printed, as a dict; raises RuntimeError with its error."""
+    """What benji.settings printed, as a dict; raises RuntimeError with its error."""
     found = command(*args)
     if found is None:
-        raise RuntimeError("Jarvis isn't on this computer (~/jarvis), and JARVIS_HYDE (its ssh host) isn't set")
+        raise RuntimeError("Benji isn't on this computer (~/benji), and BENJI_HYDE (its ssh host) isn't set")
     argv, cwd = found
     proc = await asyncio.create_subprocess_exec(*argv, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
-        raise RuntimeError("Jarvis took too long to answer") from None
+        raise RuntimeError("Benji took too long to answer") from None
     finally:
         if proc.returncode is None:  # timed out, or cancelled
             await reap(proc)
@@ -67,11 +66,11 @@ async def run(*args, timeout=30):
     return data
 
 
-class JarvisSettingsPanel(Panel):
+class BenjiSettingsPanel(Panel):
     """The settings, by category. Keys: ←/→ (or tab) change category; typing searches every
     category; ↑/↓ move; Enter or Space changes one (on/off flips, a choice opens its list, a
     number or text opens a line to type in); Delete puts one back to its default; ctrl+r
-    restarts Jarvis; Esc goes back a step, then leaves."""
+    restarts Benji; Esc goes back a step, then leaves."""
 
     def __init__(self):
         super().__init__()
@@ -84,12 +83,12 @@ class JarvisSettingsPanel(Panel):
         self.choice = 0
         self.typing = None  # the setting a value is being typed for
         self.typed = ""
-        self.unapplied = False  # changed since Jarvis last started
+        self.unapplied = False  # changed since Benji last started
         self.leaving = False  # asked whether to restart before leaving
 
     def on_mount(self):
         super().on_mount()
-        self.run_worker(self.load(), group="jarvis-settings")
+        self.run_worker(self.load(), group="benji-settings")
 
     async def load(self):
         try:
@@ -132,7 +131,7 @@ class JarvisSettingsPanel(Panel):
     def press(self, key, char):
         if self.leaving:
             if key == "enter":
-                self.run_worker(self.restart(then_leave=True), group="jarvis-settings-save")
+                self.run_worker(self.restart(then_leave=True), group="benji-settings-save")
             elif key == "escape":
                 self.finish()
             return True
@@ -164,7 +163,7 @@ class JarvisSettingsPanel(Panel):
         elif key == "delete" and rows:
             self.commit(rows[self.selected], "default")
         elif key == "ctrl+r":
-            self.run_worker(self.restart(), group="jarvis-settings-save")
+            self.run_worker(self.restart(), group="benji-settings-save")
         elif key == "backspace":
             self.search = self.search[:-1]
             self.selected = 0
@@ -212,7 +211,7 @@ class JarvisSettingsPanel(Panel):
 
     def change(self, s):
         if s["kind"] == "secret":
-            self.say(f"{s['label']} can only be changed in ~/jarvis/.env")
+            self.say(f"{s['label']} can only be changed in ~/benji/.env")
         elif s["kind"] == "bool":
             self.commit(s, "off" if self.shown(s) == "on" else "on")
         elif s["kind"] == "choice" and s["choices"]:
@@ -225,10 +224,10 @@ class JarvisSettingsPanel(Panel):
 
     def commit(self, s, value):
         if s["kind"] == "secret":
-            self.say(f"{s['label']} can only be changed in ~/jarvis/.env")
+            self.say(f"{s['label']} can only be changed in ~/benji/.env")
             return
         self.say(f"Setting {s['label']}…")
-        self.run_worker(self.save(s, value), group="jarvis-settings-save")
+        self.run_worker(self.save(s, value), group="benji-settings-save")
 
     async def save(self, s, value):
         try:
@@ -242,21 +241,21 @@ class JarvisSettingsPanel(Panel):
 
     async def restart(self, then_leave=False):
         self.leaving = False
-        self.say("Restarting Jarvis…")
+        self.say("Restarting Benji…")
         try:
             said = await run("restart", timeout=90)
         except Exception as e:
-            self.say(f"Couldn't restart Jarvis: {e}")
+            self.say(f"Couldn't restart Benji: {e}")
             return
         self.unapplied = False
-        self.say(said.get("message", "Jarvis restarted."))
+        self.say(said.get("message", "Benji restarted."))
         if then_leave:
             self.finish()
 
     # Drawing ----------------------------------------------------------------------------------
 
     def redraw(self):
-        head = Text.assemble(("Jarvis settings", f"bold {theme.ACCENT}"), "  ")
+        head = Text.assemble(("Benji settings", f"bold {theme.ACCENT}"), "  ")
         for n, name in enumerate(self.categories()):
             if n == self.category and not self.search:
                 head.append(f" {name} ", style=f"bold black on {theme.ACCENT}")
@@ -265,12 +264,12 @@ class JarvisSettingsPanel(Panel):
             head.append(" ")
         self.head.update(head)
         if self.error:
-            body = Text(f"Couldn't get Jarvis's settings: {self.error}", style=theme.ERROR)
+            body = Text(f"Couldn't get Benji's settings: {self.error}", style=theme.ERROR)
         elif self.data is None:
             body = dim("Loading…")
         elif self.leaving:
-            body = Group(Text("Some changes apply once Jarvis restarts.", style=f"bold {theme.ACCENT}"),
-                         Text(""), Text("Enter to restart Jarvis now · Esc to leave without restarting"))
+            body = Group(Text("Some changes apply once Benji restarts.", style=f"bold {theme.ACCENT}"),
+                         Text(""), Text("Enter to restart Benji now · Esc to leave without restarting"))
         else:
             body = self.draw_rows()
         self.content.update(body)
@@ -345,7 +344,7 @@ class JarvisSettingsPanel(Panel):
     def hint_text(self):
         prefix = f"{self.message} · " if self.message else ""
         if self.unapplied and not self.message:
-            prefix = "Restart Jarvis to apply (ctrl+r) · "
+            prefix = "Restart Benji to apply (ctrl+r) · "
         if self.choosing:
             return prefix + "↑/↓ to choose · Enter to set · Esc to go back"
         if self.typing:
@@ -353,17 +352,17 @@ class JarvisSettingsPanel(Panel):
         if self.search:
             return prefix + "↑/↓ to move · Enter to change · Esc to clear the search"
         return (prefix + "←/→ categories · type to search · ↑/↓ · Enter to change · Delete for the default · "
-                "ctrl+r restarts Jarvis · Esc to close")
+                "ctrl+r restarts Benji · Esc to close")
 
 
-class JarvisSettingsPage(Screen):
-    """The settings on a page of their own, JARVIS on top, as the conversations are."""
+class BenjiSettingsPage(Screen):
+    """The settings on a page of their own, BENJI on top, as the conversations are."""
 
     DEFAULT_CSS = f"""
-    JarvisSettingsPage {{ background: ansi_default; layout: vertical; }}
-    JarvisSettingsPage > JarvisSettingsPanel {{ height: 1fr; max-height: 100%; margin: 0 2; }}
-    JarvisSettingsPage > JarvisSettingsPanel > VerticalScroll {{ height: 1fr; max-height: 100%; }}
-    JarvisSettingsPage TopRule {{ display: none; }}
+    BenjiSettingsPage {{ background: ansi_default; layout: vertical; }}
+    BenjiSettingsPage > BenjiSettingsPanel {{ height: 1fr; max-height: 100%; margin: 0 2; }}
+    BenjiSettingsPage > BenjiSettingsPanel > VerticalScroll {{ height: 1fr; max-height: 100%; }}
+    BenjiSettingsPage TopRule {{ display: none; }}
     """
 
     def __init__(self, panel):
@@ -375,4 +374,4 @@ class JarvisSettingsPage(Screen):
         yield self.panel
 
 
-__all__ = ["JarvisSettingsPanel", "JarvisSettingsPage", "command", "run"]
+__all__ = ["BenjiSettingsPanel", "BenjiSettingsPage", "command", "run"]

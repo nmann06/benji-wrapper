@@ -12,10 +12,10 @@ import sys
 import pytest
 from rich.console import Console
 
-from jarvis_code import sessions, stats
-from jarvis_code.app import JarvisApp, Options
-from jarvis_code.panels import McpPanel, SettingsPanel
-from jarvis_code.widgets import NoticeEntry
+from benji_code import sessions, stats
+from benji_code.app import BenjiApp, Options
+from benji_code.panels import McpPanel, SettingsPanel
+from benji_code.widgets import NoticeEntry
 
 FAKE = [sys.executable, os.path.join(os.path.dirname(__file__), "fake_claude.py")]
 SIZE = (110, 44)
@@ -51,7 +51,7 @@ def home(tmp_path, monkeypatch):
 
 
 def make(home):
-    return JarvisApp(Options(cwd=str(home), engine_command=FAKE))
+    return BenjiApp(Options(cwd=str(home), engine_command=FAKE))
 
 
 async def until(pilot, condition, timeout=8.0):
@@ -105,7 +105,7 @@ async def test_usage_tab(home):
         for words in ("Total cost:            $0.1200", "62% used", "Current week (all models)",
                       "This week: Claude Code 98% · Chats 2%", "Last 24h · 750 requests · 17 sessions",
                       "Start fresh when you switch tasks · run /clear", "/plugin-authoring",
-                      "claude.ai Jarvis", "f to fix 1 of 2", "Usage credits are off"):
+                      "claude.ai Benji", "f to fix 1 of 2", "Usage credits are off"):
             assert words in text, words
         assert re.search(r"API equivalent: today \$\d[\d,.]* · 7 days \$\d[\d,.]* · 30 days \$\d[\d,.]*", text)
         assert panel.tab == "usage" and "▶" not in text
@@ -122,7 +122,7 @@ async def test_tabs_and_status(home):
         await ready(pilot)
         panel = await open_panel(pilot, "/status", loaded="Version:")
         text = shown(app)
-        for words in ("9.9.9", "Jarvis:", "Email:", "test@example.com", "Haiku 5.5 · high effort",
+        for words in ("9.9.9", "Benji:", "Email:", "test@example.com", "Haiku 5.5 · high effort",
                       "MCP servers:", "1 connected, 1 need auth · /mcp", "Setting sources:"):
             assert words in text, words
         seen = []
@@ -199,24 +199,24 @@ async def test_mcp_menu(home):
     app = make(home)
     async with app.run_test(size=SIZE) as pilot:
         await ready(pilot)
-        panel = await open_panel(pilot, "/mcp", kind=McpPanel, loaded="claude.ai Jarvis")
+        panel = await open_panel(pilot, "/mcp", kind=McpPanel, loaded="claude.ai Benji")
         text = shown(app)
         assert "2 servers" in text and "2 tools" in text and "needs auth" in text
         await pilot.press("enter")
         text = shown(app)
-        assert "Claude.ai Jarvis MCP Server" in text and "https://hyde.example.ts.net" in text
+        assert "Claude.ai Benji MCP Server" in text and "https://hyde.example.ts.net" in text
         assert "SECRET-TOKEN" not in text, "the URL's path can hold a secret"
         assert "1. View tools" in text and "2. Reconnect" in text and "3. Disable" in text
         await pilot.press("1")
         assert panel.view == "tools" and "get_weather" in shown(app) and "read-only" in shown(app)
         await pilot.press("escape", "2")
-        await until(pilot, lambda: "Reconnected claude.ai Jarvis" in shown(app))
+        await until(pilot, lambda: "Reconnected claude.ai Benji" in shown(app))
         await pilot.press("3")
         await until(pilot, lambda: (panel.server or {}).get("status") == "disabled")
         sent = [json.loads(line) for line in (home / "sent.jsonl").read_text().splitlines()]
         requests = [m["request"] for m in sent if m.get("type") == "control_request"]
-        assert {"subtype": "mcp_reconnect", "serverName": "claude.ai Jarvis"} in requests
-        assert {"subtype": "mcp_toggle", "serverName": "claude.ai Jarvis", "enabled": False} in requests
+        assert {"subtype": "mcp_reconnect", "serverName": "claude.ai Benji"} in requests
+        assert {"subtype": "mcp_toggle", "serverName": "claude.ai Benji", "enabled": False} in requests
         await pilot.press("escape", "escape")
         await until(pilot, lambda: app.dialog is None)
 
@@ -227,4 +227,4 @@ async def test_mcp_menu_waits_for_servers_to_connect(home, monkeypatch):
     async with app.run_test(size=SIZE) as pilot:
         await ready(pilot)
         await open_panel(pilot, "/mcp", kind=McpPanel, loaded="Connecting to MCP servers")
-        await until(pilot, lambda: "claude.ai Jarvis" in shown(app), timeout=10)
+        await until(pilot, lambda: "claude.ai Benji" in shown(app), timeout=10)

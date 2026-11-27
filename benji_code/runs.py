@@ -1,11 +1,11 @@
 """Runs of tool calls, folded to one line the way Claude Code folds them:
 
     ∴ Thought for 9s (ctrl+o to expand)
-    ● Read(jarvis/timers.py)  (+3 more · 1 failed)
+    ● Read(benji/timers.py)  (+3 more · 1 failed)
       ⎿  Read 120 lines
 
 Tool calls one after another share one line, the latest call, with a count of the ones before
-it. Jarvis's words end a run, and so do your prompts and notices (errors, interruptions); the
+it. Benji's words end a run, and so do your prompts and notices (errors, interruptions); the
 next call starts a new run under them. Thinking doesn't end one, and can start one: the run
 carries on past it, and its thoughts fold into one line, the latest, with their time added up,
 so no two ∴ lines sit one above the other. Calls that need you (a question, a plan to approve)

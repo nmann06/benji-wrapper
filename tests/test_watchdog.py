@@ -6,9 +6,9 @@ import re
 import threading
 import time
 
-from jarvis_code import watchdog
-from jarvis_code.engine import Engine
-from jarvis_code.widgets import clock
+from benji_code import watchdog
+from benji_code.engine import Engine
+from benji_code.widgets import clock
 
 
 class StalledTerminal(io.StringIO):

@@ -1,5 +1,5 @@
-"""The line Jarvis speaks when a window's Claude finishes or needs the owner (spoken.py), end to end
-with the hook in ~/jarvis/deploy/claude-hook.py: Claude picks it with mcp__window__say, the window
+"""The line Benji speaks when a window's Claude finishes or needs the owner (spoken.py), end to end
+with the hook in ~/benji/deploy/claude-hook.py: Claude picks it with mcp__window__say, the window
 leaves it for the hook, the hook says it once. Nothing here touches the real alert socket."""
 
 import importlib.util
@@ -15,18 +15,18 @@ from types import SimpleNamespace
 import pytest
 from test_app import entries, home, make, ready, send, sent, until
 
-from jarvis_code import spoken
-from jarvis_code.widgets import ToolEntry
+from benji_code import spoken
+from benji_code.widgets import ToolEntry
 
-HOOK = Path.home() / "jarvis" / "deploy" / "claude-hook.py"
-needs_hook = pytest.mark.skipif(not HOOK.exists(), reason="Jarvis's hook isn't on this machine")
+HOOK = Path.home() / "benji" / "deploy" / "claude-hook.py"
+needs_hook = pytest.mark.skipif(not HOOK.exists(), reason="Benji's hook isn't on this machine")
 LINE = "The alarm fix is done, all tests pass"
 
 
 @pytest.fixture
 def runtime(tmp_path, monkeypatch):
     """Where the window leaves lines and the hook looks for them: a runtime dir of its own."""
-    monkeypatch.setattr(spoken, "DIR", str(tmp_path / "jarvis-claude" / "say"))
+    monkeypatch.setattr(spoken, "DIR", str(tmp_path / "benji-claude" / "say"))
     return tmp_path
 
 
@@ -40,11 +40,12 @@ def run_hook(runtime, event, window="w1"):
     server.listen(1)
     server.settimeout(0.5)
     try:
-        (runtime / "jarvis-claude").mkdir(exist_ok=True)
-        (runtime / "jarvis-claude" / event["session_id"]).write_text(str(time.time() - 120))  # a long turn
-        env = {k: v for k, v in os.environ.items() if k not in ("JARVIS_WINDOW", "JARVIS_PROJECT", "JARVIS_LOCAL_TASK")}
-        env.update(XDG_RUNTIME_DIR=str(runtime), ALERT_SOCKET=path, JARVIS_WINDOW=window)
-        subprocess.run([sys.executable, str(HOOK)], input=json.dumps({"cwd": "/home/nate/jarvis", **event}),
+        (runtime / "benji-claude").mkdir(exist_ok=True)
+        (runtime / "benji-claude" / event["session_id"]).write_text(str(time.time() - 120))  # a long turn
+        env = {k: v for k, v in os.environ.items()
+               if k not in {p + n for p in ("BENJI_", "JARVIS_") for n in ("WINDOW", "PROJECT", "LOCAL_TASK")}}
+        env.update(XDG_RUNTIME_DIR=str(runtime), ALERT_SOCKET=path, BENJI_WINDOW=window)
+        subprocess.run([sys.executable, str(HOOK)], input=json.dumps({"cwd": "/home/nate/benji", **event}),
                        text=True, env=env, timeout=10, check=True)
         try:
             conn, _ = server.accept()
@@ -118,7 +119,7 @@ async def test_claude_picks_the_line_and_the_hook_says_it_once(home, runtime):
         if HOOK.exists():
             stop = {"session_id": app.session_id, "hook_event_name": "Stop"}
             assert run_hook(runtime, stop) == LINE
-            assert run_hook(runtime, stop) == "I'm finished in jarvis."  # a line is used once
+            assert run_hook(runtime, stop) == "I'm finished in benji."  # a line is used once
 
 
 @needs_hook
@@ -130,7 +131,7 @@ async def test_a_line_that_is_too_long_comes_back_to_claude_and_the_hook_says_th
         await until(pilot, lambda: not app.busy and any(
             "isError" in json.dumps(m) or "Not spoken" in json.dumps(m) for m in sent(home)))
         assert not os.path.exists(spoken.path(app.session_id, "done"))
-        assert run_hook(runtime, {"session_id": app.session_id, "hook_event_name": "Stop"}) == "I'm finished in jarvis."
+        assert run_hook(runtime, {"session_id": app.session_id, "hook_event_name": "Stop"}) == "I'm finished in benji."
 
 
 async def test_a_local_task_has_no_say(home, runtime):

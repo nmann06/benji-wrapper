@@ -1,4 +1,4 @@
-"""The Jarvis window: Claude Code's screen, rebuilt in blue, with Claude Code itself answering.
+"""The Benji window: Claude Code's screen, rebuilt in blue, with Claude Code itself answering.
 
 Everything Claude Code does as an engine (tools, MCP servers, skills, hooks, auto mode, saved
 sessions, compaction) comes from the real `claude`, running headless (engine.py). This draws
@@ -34,10 +34,10 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.theme import Theme
 from textual.widgets import Markdown, Static
 
-from . import (__version__, attach, budget, colour, config_items, detach, extras, files, persona, presence, runs, sessions, spoken, stats, stopat, theme,
+from . import (__version__, attach, budget, colour, config_items, detach, extras, files, names, persona, presence, runs, sessions, spoken, stats, stopat, theme,
                tools, watchdog)
 from .engine import DETACHED, Engine, EngineError, claude_command, claude_path, clean_environment, reap, usage_limit
-from .jarvis_settings import JarvisSettingsPage, JarvisSettingsPanel
+from .benji_settings import BenjiSettingsPage, BenjiSettingsPanel
 from .manager import (AUTO_MANAGER_CONTINUE, AUTO_MANAGER_PROMPT, AUTO_SERVER, AUTO_TOOLS, CARRY_ON_PROMPT, KEEP_GOING_PROMPT,
                       KEEP_GOING_TRIES, MANAGER_PROMPT, SERVER, THREAD_LIMIT, Manager,
                       ManagerPane, update_notice)
@@ -55,14 +55,15 @@ USAGE_NEAR_REFRESH = 15  # every this many seconds while anything's working, so 
 USAGE_STALE = 90  # seconds with no reading before an estimate may stop it (get_usage's copy can be 60 old)
 USAGE_TIMEOUT = 20
 AGENT_TASKS = ("local_agent", "local_workflow", "remote_agent")  # background tasks that use the plan
-SETTINGS = os.path.expanduser("~/.claude/jarvis-window.json")  # the window's own settings (/keepitgoin)
-# /mute's flags, one per window: the Claude Code hook (jarvis deploy/claude-hook.py) checks for
+SETTINGS = os.path.expanduser("~/.claude/benji-window.json")  # the window's own settings (/keepitgoin)
+OLD_SETTINGS = os.path.expanduser("~/.claude/jarvis-window.json")  # read, from before the rename to Benji
+# /mute's flags, one per window: the Claude Code hook (benji deploy/claude-hook.py) checks for
 # its window's before saying "I'm finished".
-MUTED = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "jarvis-claude", "muted")
+MUTED = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "benji-claude", "muted")
 
 MAX_THREAD_LIMIT = 50  # /manager-thread-limit at most: each thread is a Claude Code of its own
 
-# --unattended (a job started with nobody watching, such as Jarvis's local tasks): Claude's
+# --unattended (a job started with nobody watching, such as Benji's local tasks): Claude's
 # questions are answered with this, and a permission prompt nobody answers in UNATTENDED_WAIT
 # seconds is refused, so the job never stalls. Typing in the window ends it: you've taken over.
 UNATTENDED_ANSWER = ("Nobody is watching this session to answer questions. Don't ask: go with "
@@ -103,28 +104,29 @@ LOCAL_COMMANDS = {
     "config": "Change Claude Code's settings (or /config key=value)",
     "stats": "Show your Claude Code activity and tokens over time",
     "mcp": "Manage MCP servers: status, tools, reconnect, disable",
-    "copy": "Copy Jarvis's last reply to the clipboard",
+    "copy": "Copy Benji's last reply to the clipboard",
     "export": "Save this conversation to a text file",
     "claude": "Open this conversation in regular Claude Code; exit it to come back",
     "btw": "Ask a quick side question without interrupting or adding to the conversation",
-    "jarvis": "Jarvis's own settings (/jarvis settings): voice, Claude, alarms, do not disturb…",
-    "manager": "Project manager mode: Jarvis hands the work to worker Jarvises (/manager off to stop)",
+    "benji": "Benji's own settings (/benji settings): voice, Claude, alarms, do not disturb…",
+    "manager": "Project manager mode: Benji hands the work to worker Benjis (/manager off to stop)",
     "manager-thread-limit": f"How many /manager threads work at once, at every level (default {THREAD_LIMIT})",
     "finished": "Mark this conversation as finished in the list of conversations (/finished off to undo)",
     "keepitgoin": "Carry on by itself when a usage limit resets (/keepitgoin on|off; no args toggles)",
     "budget": "Give a task a share of the 5-hour window; it all stops once that's used (/budget 20%, /budget off)",
     "stop-at": "Stop when the plan reaches a % (/stop-at 90, /stop-at week 100, /stop-at once 100: this window only)",
-    "mute": "Jarvis stops saying when this window finishes (/mute again to unmute)",
+    "mute": "Benji stops saying when this window finishes (/mute again to unmute)",
     "colour": "Change the colour of the whole window (saved, for new windows too)",
     "rename": "Rename this conversation, and the terminal window's title with it",
     "computer": "Show which computer this window is running on",
-    "tmux": "Over ssh: detach this window so it keeps running here; jarvis attach gets back to it",
-    "fuck": "Stop Jarvis right now, like esc",
-    "exit": "Exit Jarvis",
+    "tmux": "Over ssh: detach this window so it keeps running here; benji attach gets back to it",
+    "fuck": "Stop Benji right now, like esc",
+    "exit": "Exit Benji",
 }
 LOCAL_COMMANDS.update(extras.commands())  # private/'s, if it's there
 ALIASES = {"quit": "exit", "q": "exit", "new": "clear", "reset": "clear", "continue": "resume",
-           "cost": "usage", "cc": "claude", "color": "colour", "settings": "config", "default-effort": "default-usage"}
+           "cost": "usage", "cc": "claude", "color": "colour", "settings": "config", "default-effort": "default-usage",
+           "jarvis": "benji"}
 SETTINGS_TABS = {"usage": "usage", "status": "status", "config": "config", "stats": "stats"}
 # Claude Code screens with no headless form; /claude opens them on the same conversation.
 ONLY_IN_CLAUDE = {"login", "logout", "plugin", "plugins", "permissions", "allowed-tools", "hooks",
@@ -178,7 +180,7 @@ def pretty_model(model):
 
 def load_setting(key, default):
     try:
-        with open(SETTINGS) as f:
+        with open(names.newest(SETTINGS, OLD_SETTINGS)) as f:
             return json.load(f).get(key, default)
     except (OSError, ValueError, AttributeError):
         return default
@@ -192,7 +194,7 @@ def thread_limit():
 
 def save_setting(key, value):
     try:
-        with open(SETTINGS) as f:
+        with open(names.newest(SETTINGS, OLD_SETTINGS)) as f:
             saved = json.load(f)
     except (OSError, ValueError):
         saved = {}
@@ -362,10 +364,10 @@ def hunks(before, after):
     return out
 
 
-# The terminal's own background and text colour (as Claude Code uses them), with Jarvis blue
+# The terminal's own background and text colour (as Claude Code uses them), with Benji blue
 # for everything Textual draws by itself: focus, selection, scrollbars, links, headings.
-JARVIS_THEME = Theme(
-    name="jarvis", ansi=True, dark=True,
+BENJI_THEME = Theme(
+    name="benji", ansi=True, dark=True,
     primary=theme.ACCENT, secondary=theme.LABEL, accent=theme.ACCENT,
     warning=theme.WARNING, error=theme.ERROR, success=theme.SUCCESS,
     foreground="ansi_default", background="ansi_default", surface="ansi_default",
@@ -390,8 +392,8 @@ JARVIS_THEME = Theme(
 )
 
 
-class JarvisApp(App):
-    TITLE = "Jarvis"
+class BenjiApp(App):
+    TITLE = "Benji"
     ENABLE_COMMAND_PALETTE = False
 
     CSS = f"""
@@ -516,7 +518,7 @@ class JarvisApp(App):
         self.updates = set() # uuids of /manager's thread updates not yet taken in
         self.manager = None  # project manager mode's threads (manager.py), when it's on
         self.thread_limit = thread_limit()  # /manager-thread-limit
-        self.auto_manager = load_setting("manager_auto", True)  # Jarvis may turn manager mode on (/manager auto)
+        self.auto_manager = load_setting("manager_auto", True)  # Benji may turn manager mode on (/manager auto)
         self.auto_manager_reason = None  # it asked to, this turn: why
         self.renaming = False  # /rename ran: read the conversation's title again after it
         self.unattended = self.options.unattended  # until you type something here
@@ -544,7 +546,7 @@ class JarvisApp(App):
         self.keep_going = load_setting("keep_going", True)  # /keepitgoin
         self.stalled = None               # a turn hit the usage limit: when it resets (epoch seconds)
         self.kept_going = 0               # times in a row /keepitgoin has carried on
-        self.window_id = uuid.uuid4().hex[:12]  # JARVIS_WINDOW for its Claude Codes, which /mute goes by
+        self.window_id = uuid.uuid4().hex[:12]  # BENJI_WINDOW for its Claude Codes, which /mute goes by
         self.muted = False                # /mute: unmuted again in the next window
         self.session_ends = None          # when the 5-hour usage window resets (epoch seconds)
         self.usage = {}                   # % of the plan used: {"five_hour": 13, "seven_day": 28}
@@ -604,8 +606,8 @@ class JarvisApp(App):
 
     async def on_mount(self):
         self.paint_output()
-        self.register_theme(JARVIS_THEME)
-        self.theme = "jarvis"
+        self.register_theme(BENJI_THEME)
+        self.theme = "benji"
         self.transcript = self.query_one(Transcript)
         self.transcript.on_revive = lambda old, new: repoint(old, new, self.tools, self.agent_of)
         self.banner = self.query_one(Banner)
@@ -697,7 +699,7 @@ class JarvisApp(App):
                         thinking_display=self.options.thinking_display,
                         sdk_mcp_servers=([SERVER] if self.manager is not None else []) + ([AUTO_SERVER] if window else []),
                         on_mcp=self.mcp_handler(self.manager, window),
-                        env={"JARVIS_WINDOW": self.window_id},
+                        env={"BENJI_WINDOW": self.window_id},
                         command=self.options.engine_command, log_path=self.options.log_path,
                         session_id=self.options.session_id if first else None,
                         name=self.options.name if first else None,
@@ -957,7 +959,7 @@ class JarvisApp(App):
                 await self.on_engine_exit(msg)
         except Exception as e:  # a drawing problem must never stop the conversation
             self.log.error(f"handling {kind}: {e!r}")
-            if os.environ.get("JARVIS_DEBUG"):
+            if names.env("DEBUG"):
                 raise
 
     def watch_engine(self, engine, msg):
@@ -1151,7 +1153,7 @@ class JarvisApp(App):
                 self.track_result(entry, msg.get("tool_use_result"))
             return
         if parent:
-            return  # the prompt Jarvis gave a subagent
+            return  # the prompt Benji gave a subagent
         if msg.get("_history"):
             await self.show_saved_prompt(user_text(content), msg.get("timestamp"))
             return
@@ -1181,7 +1183,7 @@ class JarvisApp(App):
 
     @property
     def queued(self):
-        """Prompts typed while Jarvis was busy, still waiting in Claude Code's queue."""
+        """Prompts typed while Benji was busy, still waiting in Claude Code's queue."""
         return [text for text, shown, _ in self.sent if not shown]
 
     def show_queued(self):
@@ -1350,7 +1352,7 @@ class JarvisApp(App):
         self.keep_it_going()
 
     def keep_it_going(self):
-        """/keepitgoin: the limit that cut a turn off has reset, so Jarvis carries on by itself."""
+        """/keepitgoin: the limit that cut a turn off has reset, so Benji carries on by itself."""
         if not (self.keep_going and self.stalled and self.stalled <= time.time()) or self.busy or self.halted:
             return
         if self.hold_work():  # a /stop-at stop carries on when its own window resets
@@ -1371,16 +1373,16 @@ class JarvisApp(App):
         save_setting("keep_going", self.keep_going)
         self.update_footer()
         if self.keep_going:
-            await self.note("Keep it goin' is on: when a usage limit cuts Jarvis off mid-task, it carries "
+            await self.note("Keep it goin' is on: when a usage limit cuts Benji off mid-task, it carries "
                             "on by itself once the limit resets. /keepitgoin again turns it off.")
             self.keep_it_going()  # it may have reset already
         else:
-            await self.note("Keep it goin' is off: after a usage limit, Jarvis waits for you.")
+            await self.note("Keep it goin' is off: after a usage limit, Benji waits for you.")
 
     async def cmd_budget(self, args):
-        """/budget [n%|off] [task]: how much of the 5-hour window a task may use, Jarvis's turns
+        """/budget [n%|off] [task]: how much of the 5-hour window a task may use, Benji's turns
         and every /manager thread's together, counted from their own tokens (budget.py). The
-        task runs from the first turn after it's set until Jarvis and every thread have
+        task runs from the first turn after it's set until Benji and every thread have
         finished; if it's used up first, they all stop. Words after the % go as the prompt."""
         word, _, task = args.partition(" ")
         if not args:
@@ -1407,7 +1409,7 @@ class JarvisApp(App):
             rate = budget.rate_of(load_setting("budget_rate", None))
             self.budget = budget.Budget(limit, self.meter, rate, self.usage.get("five_hour"), self.session_ends)
             which = "This task" if self.task_working() else "The next task"
-            await self.note(f"{which} may use {budget.pct(limit)} of the 5-hour window, Jarvis and its /manager "
+            await self.note(f"{which} may use {budget.pct(limit)} of the 5-hour window, Benji and its /manager "
                             "threads together; once it's used, everything stops. /budget shows how it's going.")
             self.refresh_usage()  # where the 5-hour % starts from, for learning the rate
         self.on_spend()  # a lower budget may be used up already
@@ -1424,11 +1426,11 @@ class JarvisApp(App):
         method = (f"It's counted from the task's own tokens priced at API rates, ~${rate:.2g} of them per 1% of "
                   f"the 5-hour window ({source}), so other windows don't count against it.")
         if self.budget is None:
-            return ("No budget set. /budget 20% gives the next task 20% of the 5-hour window: Jarvis's turns and its "
+            return ("No budget set. /budget 20% gives the next task 20% of the 5-hour window: Benji's turns and its "
                     f"/manager threads together, and everything stops once it's used. {method}")
         b = self.budget
         when = "waiting for the task to start" if b.state == "set" else \
-            "until Jarvis and every thread have finished, or /budget off"
+            "until Benji and every thread have finished, or /budget off"
         return (f"Budget: ~{budget.pct(b.used)} of {budget.pct(b.limit)} used, {budget.pct(b.left)} left "
                 f"(${b.dollars:.2f} at API prices; {when}). {method}")
 
@@ -1448,7 +1450,7 @@ class JarvisApp(App):
         self.update_footer()
 
     async def stop_for_budget(self, spent, used):
-        """The task's budget is used up (used: % of the 5-hour window when it was): Jarvis's turn
+        """The task's budget is used up (used: % of the 5-hour window when it was): Benji's turn
         and every thread's stop, what waits in Claude Code's queue comes back out (thread updates
         go with your next message), and nothing carries on by itself, /keepitgoin included, until
         you send something."""
@@ -1466,8 +1468,8 @@ class JarvisApp(App):
         self.observe(spent)
 
     def stopping(self, threads):
-        """ " Stopping Jarvis and 2 threads." for a stop's notice ("" if nothing's working)."""
-        parts = (["Jarvis"] if self.busy else []) + \
+        """ " Stopping Benji and 2 threads." for a stop's notice ("" if nothing's working)."""
+        parts = (["Benji"] if self.busy else []) + \
             ([f"{len(threads)} thread{'s' if len(threads) != 1 else ''}"] if threads else [])
         return f" Stopping {' and '.join(parts)}." if parts else ""
 
@@ -1495,7 +1497,7 @@ class JarvisApp(App):
 
     def task_working(self):
         """Whether anything of the task is under way: a turn, a prompt or thread update waiting,
-        a thread working or waiting out a usage limit, Jarvis waiting out a /stop-at stop to
+        a thread working or waiting out a usage limit, Benji waiting out a /stop-at stop to
         carry on, Claude Code starting (manager mode on)."""
         threads = self.manager.threads if self.manager is not None else []
         return bool(self.busy or self.sent or self.updates or (self.stalled and self.keep_going)
@@ -1535,12 +1537,12 @@ class JarvisApp(App):
     # /stop-at ---------------------------------------------------------------------------------
 
     async def cmd_stop_at(self, args):
-        """/stop-at [5h|week <n>|off|default] [once <n>|off]: the plan's % Jarvis stops at
+        """/stop-at [5h|week <n>|off|default] [once <n>|off]: the plan's % Benji stops at
         (stopat.py), saved for new windows too; once is for this 5-hour window only."""
         words = args.lower().split()
         if not words:
             self.save_stop_at(lambda saved: None)  # as another window may have set it
-            await self.note(f"Jarvis stops at: {self.stop_at.describe()}. Those are the plan's own %, every "
+            await self.note(f"Benji stops at: {self.stop_at.describe()}. Those are the plan's own %, every "
                             "window's and claude.ai's together; with /keepitgoin on, it carries on when the "
                             "window resets. /stop-at 5h 90, /stop-at week off, /stop-at once 100 (this "
                             "5-hour window only).")
@@ -1553,21 +1555,21 @@ class JarvisApp(App):
         if kind is None or value is None or (number is None and value not in ("off", "default")) \
                 or (kind == "once" and value == "default"):
             self.footer.flash("Usage: /stop-at 5h|week <1-100>|off|default, or /stop-at once <1-100>|off", 4)
-            await self.note(f"/stop-at {args} isn't one, so nothing changed. Jarvis stops at: "
+            await self.note(f"/stop-at {args} isn't one, so nothing changed. Benji stops at: "
                             f"{self.stop_at.describe()}.", theme.ERROR)
             return
         if kind == "once":
             once = {"percent": number, "until": self.session_ends} if number else None
             self.save_stop_at(lambda saved: setattr(saved, "once", once))
-            text = (f"Jarvis stops at {number}% of this 5-hour window, then at the usual "
+            text = (f"Benji stops at {number}% of this 5-hour window, then at the usual "
                     f"{self.stop_at.limits['five_hour'] or 'no'}% once it resets." if number else
                     "No one-time stop: the usual 5-hour one applies.")
         else:
             new = number if number else None if value == "off" else stopat.DEFAULTS[kind]
             self.save_stop_at(lambda saved: saved.limits.update({kind: new}))
             limit = self.stop_at.limits[kind]
-            text = (f"Jarvis stops when the plan's {stopat.LABELS[kind]} usage reaches {limit}%."
-                    if limit is not None else f"Jarvis doesn't stop for the {stopat.LABELS[kind]} usage now "
+            text = (f"Benji stops when the plan's {stopat.LABELS[kind]} usage reaches {limit}%."
+                    if limit is not None else f"Benji doesn't stop for the {stopat.LABELS[kind]} usage now "
                                              "(the plan's own limit still does).")
         self.update_footer()
         await self.note(text)
@@ -1629,7 +1631,7 @@ class JarvisApp(App):
         return False
 
     def refresh_near_stop(self):
-        """Every USAGE_NEAR_REFRESH seconds: close to a /stop-at threshold with Jarvis or any
+        """Every USAGE_NEAR_REFRESH seconds: close to a /stop-at threshold with Benji or any
         thread working (threads spend it too, the coordinator idle or not), the usage is read
         again rather than a minute on, as other windows and claude.ai move it too. Not while a
         reading is on its way, which refresh_usage would cancel."""
@@ -1640,7 +1642,7 @@ class JarvisApp(App):
             self.refresh_usage()
 
     def check_plan(self, starting=False):
-        """Stop everything once the plan reaches a /stop-at threshold while Jarvis or a thread is
+        """Stop everything once the plan reaches a /stop-at threshold while Benji or a thread is
         working (starting: or something is about to). Idle, nothing needs stopping; what you send
         then goes ahead (go_past_stops)."""
         if self.plan_stop is not None or self.halted or not (starting or self.agents or self.anything_working()):
@@ -1657,7 +1659,7 @@ class JarvisApp(App):
         self.update_footer()
 
     async def stop_for_plan(self, stop):
-        """The plan reached a /stop-at threshold: Jarvis's turn and every thread's stop, as for a
+        """The plan reached a /stop-at threshold: Benji's turn and every thread's stop, as for a
         budget, and with /keepitgoin on they carry on once that window resets (plan_stop_over).
         Every level's: a manager thread's threads too. One paused for the usage limit waits for
         this reset as well, and nothing starts meanwhile (Thread.park)."""
@@ -1678,7 +1680,7 @@ class JarvisApp(App):
             if not thread.busy:
                 thread.park(resets)
 
-        async def stop_jarvis():
+        async def stop_benji():
             try:
                 return await self.take_back_queue()
             finally:
@@ -1687,7 +1689,7 @@ class JarvisApp(App):
         agents, self.agents = self.agents, {}
         # All at once: a slow answer from one mustn't leave the others working.
         unqueued, *_ = await asyncio.gather(
-            stop_jarvis(), *(t.hold(resets) for t in threads if t.busy),
+            stop_benji(), *(t.hold(resets) for t in threads if t.busy),
             *(e.request("stop_task", timeout=10, task_id=task) for task, e in agents.items()),
             return_exceptions=True)
         unqueued = unqueued if isinstance(unqueued, int) else 0
@@ -1702,7 +1704,7 @@ class JarvisApp(App):
             self.alarm("plan-stop", resets, lambda: self.run_worker(self.plan_stop_over(stop), group="plan-stop"))
 
     async def plan_stop_over(self, stop):
-        """The window a /stop-at stop waited on has reset: with /keepitgoin on, Jarvis (if it was
+        """The window a /stop-at stop waited on has reset: with /keepitgoin on, Benji (if it was
         working) and the threads it stopped carry on, as after the usage limit. Still over the
         threshold (no reset after all): looked at again a few minutes on."""
         if self.plan_stop is not stop:
@@ -1764,22 +1766,23 @@ class JarvisApp(App):
 
     async def detached_hint(self):
         """Over ssh, as the window opens: other windows waiting detached, and how to get to them."""
-        hint = await asyncio.to_thread(detach.hint, detach.session())
+        hint = await asyncio.to_thread(detach.hint, detach.where())
         if hint:
             self.footer.flash(hint, 10)
 
     async def cmd_tmux(self):
         """/tmux: over ssh the window runs in a tmux session of its own (detach.py); this
-        detaches it there, so it keeps running on this machine until `jarvis attach`."""
-        name = detach.session()
-        if not name:
+        detaches it there, so it keeps running on this machine until `benji attach`."""
+        found = detach.where()
+        if not found:
             await self.note(detach.why_not())
             return
+        socket, name = found
         await self.note(f"Detached: this window keeps running on {platform.node()} ({name}). "
-                        "To get back to it, ssh in and type jarvis attach.")
+                        "To get back to it, ssh in and type benji attach.")
         await asyncio.sleep(0.2)  # drawn before the terminal lets go, so it's there on the way back
         try:
-            proc = await asyncio.create_subprocess_exec(*detach.tmux("detach-client", "-s", f"={name}"),
+            proc = await asyncio.create_subprocess_exec(*detach.tmux("detach-client", "-s", f"={name}", socket=socket),
                                                         stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
             _, err = await proc.communicate()
         except OSError as e:
@@ -1788,7 +1791,7 @@ class JarvisApp(App):
             await self.note(f"Couldn't detach: {err.decode().strip() or 'tmux failed'}", theme.ERROR)
 
     async def cmd_mute(self):
-        """/mute: Jarvis doesn't say "I'm finished" for this window (its threads too) until
+        """/mute: Benji doesn't say "I'm finished" for this window (its threads too) until
         /mute again, or the window closes. A flag file, so its Claude Codes go on as they are."""
         try:
             self.set_muted(not self.muted)
@@ -1797,27 +1800,27 @@ class JarvisApp(App):
             return
         self.update_footer()
         if self.muted:
-            await self.note("Muted: Jarvis won't say when this window finishes. /mute again to unmute.")
+            await self.note("Muted: Benji won't say when this window finishes. /mute again to unmute.")
         else:
-            await self.note("Unmuted: Jarvis says when this window finishes a long task again.")
+            await self.note("Unmuted: Benji says when this window finishes a long task again.")
 
     def paint_output(self):
-        """Everything written to the terminal goes through the painter, which turns Jarvis blue
+        """Everything written to the terminal goes through the painter, which turns Benji blue
         into the window's colour (colour.py)."""
         driver = getattr(self, "_driver", None)
-        if driver is None or getattr(driver, "jarvis_painted", False):
+        if driver is None or getattr(driver, "benji_painted", False):
             return
         write = driver.write
         driver.write = lambda data: write(self.painter.paint(data))
-        driver.jarvis_painted = True
+        driver.benji_painted = True
 
     async def cmd_colour(self, args):
         """/colour [name]: the whole window in another colour, this one and new ones (saved)."""
         name = args
         if not name:
-            items = [(c, c + ("  (current)" if c == self.painter.name else ""), "Jarvis's own" if c == colour.DEFAULT
+            items = [(c, c + ("  (current)" if c == self.painter.name else ""), "Benji's own" if c == colour.DEFAULT
                       else "") for c in colour.COLOURS]
-            name = await self.show_dialog(Picker("Choose Jarvis's colour", items))
+            name = await self.show_dialog(Picker("Choose Benji's colour", items))
             if not name:
                 return
         name = colour.name_of(name)
@@ -1827,7 +1830,7 @@ class JarvisApp(App):
         self.painter.name = name
         save_setting("colour", None if name == colour.DEFAULT else name)
         self.screen.refresh()  # the whole screen again, in the new colour
-        await self.note(f"Jarvis is {name} now, here and in new windows.")
+        await self.note(f"Benji is {name} now, here and in new windows.")
 
     async def cmd_rename(self, args):
         """/rename [name]: Claude Code renames the conversation; the terminal window's title
@@ -1991,7 +1994,7 @@ class JarvisApp(App):
                 response = await self.decide(request_id, request)
             except Exception as e:
                 self.log.error(f"permission dialog: {e!r}")
-                response = {"behavior": "deny", "message": f"Jarvis couldn't show the prompt: {e}"}
+                response = {"behavior": "deny", "message": f"Benji couldn't show the prompt: {e}"}
             if request_id in self.cancelled or engine is not self.engine:
                 continue
             try:
@@ -2129,7 +2132,7 @@ class JarvisApp(App):
             rows = [Text(tool_input.get("url", ""), style="bold")]
             if tool_input.get("prompt"):
                 rows.append(Text(tools.one_line(tool_input["prompt"], 200), style=theme.DIM))
-            question = "Do you want to allow Jarvis to fetch this content?"
+            question = "Do you want to allow Benji to fetch this content?"
         else:
             rows = [tools.header(name, tool_input, self.cwd)]
             if request.get("description") and request.get("description") != name:
@@ -2138,7 +2141,7 @@ class JarvisApp(App):
             rows.append(Text(request["decision_reason"], style=theme.DIM))
         suggestions = request.get("permission_suggestions") or []
         choices = ["Yes"] + [self.suggestion_label(s, name) for s in suggestions]
-        choices.append("No, and tell Jarvis what to do differently (esc)")
+        choices.append("No, and tell Benji what to do differently (esc)")
         dialog = Dialog(title, Static(Group(*rows)), question, choices)
         self.notify_hooks("permission_prompt", f"Claude needs your permission to use {name}",
                           self.session_id if view is self else (view.session or ""))
@@ -2166,7 +2169,7 @@ class JarvisApp(App):
         """Run the settings' Notification hooks, as Claude Code does when it shows a prompt.
 
         With its prompts handed to this window, headless Claude Code doesn't fire them itself,
-        and they're how Jarvis says "Sir, Claude needs your permission" (deploy/claude-hook.py).
+        and they're how Benji says "Sir, Claude needs your permission" (deploy/claude-hook.py).
         session is the conversation asking: a /manager thread's, or (None) the window's own.
         """
         groups = self.hooks.get("Notification") or []
@@ -2190,7 +2193,7 @@ class JarvisApp(App):
     async def run_hook(self, command, payload, timeout):
         env = clean_environment()
         env["CLAUDE_PROJECT_DIR"] = self.cwd
-        env["JARVIS_WINDOW"] = self.window_id
+        env["BENJI_WINDOW"] = self.window_id
         try:
             proc = await asyncio.create_subprocess_shell(
                 command, cwd=self.cwd, env=env, stdin=asyncio.subprocess.PIPE,
@@ -2241,8 +2244,8 @@ class JarvisApp(App):
                 pass
         plan_view = VerticalScroll(Markdown(plan or "(no plan text)", classes="plan"), id="plan-view")
         choices = ["Yes, and use auto mode", "Yes, and auto-accept edits",
-                   "Yes, and manually approve edits", "No, keep planning (tell Jarvis what to change)"]
-        dialog = Dialog("Ready to code? Here is Jarvis's plan:", plan_view, "Would you like to proceed?",
+                   "Yes, and manually approve edits", "No, keep planning (tell Benji what to change)"]
+        dialog = Dialog("Ready to code? Here is Benji's plan:", plan_view, "Would you like to proceed?",
                         choices, text_choice=3)
         picked = await view.show_dialog(dialog, request_id)
         if picked is None:
@@ -2332,7 +2335,7 @@ class JarvisApp(App):
             self.footer.flash(f"Couldn't unqueue it: {e}", 3)
             return
         if not cancelled:
-            self.footer.flash("Too late to unqueue: Jarvis has taken it in", 3)
+            self.footer.flash("Too late to unqueue: Benji has taken it in", 3)
             return
         self.sent = [other for other in self.sent if other is not item]
         self.show_queued()
@@ -2387,7 +2390,7 @@ class JarvisApp(App):
                 await self.submit(text)
             except Exception as e:
                 self.log.error(f"submitting {str(text)[:40]!r}: {e!r}")
-                await self.note(f"Jarvis hit a problem: {e}", theme.ERROR)
+                await self.note(f"Benji hit a problem: {e}", theme.ERROR)
 
     async def submit(self, text):
         stripped = text.strip()
@@ -2418,7 +2421,7 @@ class JarvisApp(App):
         if self.pending_context:
             content = "\n".join(self.pending_context) + "\n\n" + text
             self.pending_context = []
-        if self.budget is not None:  # so Jarvis plans within it
+        if self.budget is not None:  # so Benji plans within it
             content = self.budget.context() + "\n\n" + content
         content = attach.with_images(content, self.images)
         message_uuid = str(uuid.uuid4())
@@ -2624,8 +2627,8 @@ class JarvisApp(App):
             await self.cmd_claude()
         elif name == "btw":
             self.cmd_btw(args)
-        elif name == "jarvis":
-            await self.cmd_jarvis(args)
+        elif name == "benji":
+            await self.cmd_benji(args)
         elif name == "manager":
             await self.cmd_manager(args)
         elif name == "manager-thread-limit":
@@ -2676,15 +2679,16 @@ class JarvisApp(App):
         except EngineError as e:
             await self.note(str(e), theme.ERROR)
 
-    async def cmd_jarvis(self, args):
-        """/jarvis settings: the voice assistant's own settings, on a page of their own."""
+    async def cmd_benji(self, args):
+        """/benji settings (or /jarvis, its old name): the voice assistant's own settings, on a
+        page of their own."""
         if args.lower() not in ("", "settings", "setting", "config"):
-            self.footer.flash("Usage: /jarvis settings", 3)
+            self.footer.flash("Usage: /benji settings", 3)
             return
         self.menu.hide()
-        panel = JarvisSettingsPanel()
+        panel = BenjiSettingsPanel()
         self.dialog, self.dialog_request = panel, None
-        page = JarvisSettingsPage(panel)
+        page = BenjiSettingsPage(panel)
         await self.push_screen(page)
         try:
             await panel.result
@@ -2723,7 +2727,7 @@ class JarvisApp(App):
 
     async def cmd_manager(self, args):
         """/manager [what to do]: this conversation becomes the coordinator, with tools to hand
-        tasks to worker Jarvises shown on the right. /manager off stops them all."""
+        tasks to worker Benjis shown on the right. /manager off stops them all."""
         if len(args) >= 2 and args[0] == args[-1] and args[0] in "\"'":
             args = args[1:-1].strip()
         if args.lower() == "off":
@@ -2734,12 +2738,12 @@ class JarvisApp(App):
             return
         if self.manager is None:
             if self.busy:
-                await self.note("Jarvis is in the middle of something; try /manager once it's done.")
+                await self.note("Benji is in the middle of something; try /manager once it's done.")
                 return
             self.manager = Manager(self, self.manager_pane)
             self.manager_pane.display = True
             await self.stop_engine()  # again with the coordinator's prompt and tools
-            await self.note("Project manager mode: Jarvis coordinates here and hands the work to threads on "
+            await self.note("Project manager mode: Benji coordinates here and hands the work to threads on "
                             "the right. → on an empty prompt goes to them; /manager off stops them.")
             if not await self.start_engine(resume=self.session_id):
                 return
@@ -2750,13 +2754,13 @@ class JarvisApp(App):
             await self.send_prompt(args)
 
     async def cmd_auto_manager(self, value):
-        """/manager auto [on|off]: whether Jarvis turns manager mode on by itself for a task
+        """/manager auto [on|off]: whether Benji turns manager mode on by itself for a task
         that's worth it (saved; on unless turned off). No value toggles it."""
         self.auto_manager = {"on": True, "off": False}.get(value, not self.auto_manager)
         save_setting("manager_auto", None if self.auto_manager else False)
-        await self.note("Jarvis turns project manager mode on by itself when a task is worth it. /manager auto off "
+        await self.note("Benji turns project manager mode on by itself when a task is worth it. /manager auto off "
                         "stops that." if self.auto_manager else
-                        "Jarvis won't turn project manager mode on by itself now. /manager auto on to undo.")
+                        "Benji won't turn project manager mode on by itself now. /manager auto on to undo.")
         if self.manager is None and not self.busy and self.engine is not None and self.engine.running:
             await self.stop_engine()  # again, with the tool for it or without
             await self.start_engine(resume=self.session_id)
@@ -2773,7 +2777,7 @@ class JarvisApp(App):
         return handle
 
     def says(self):
-        """Claude picks what Jarvis says aloud (spoken.py), unless nobody's watching (a local task)."""
+        """Claude picks what Benji says aloud (spoken.py), unless nobody's watching (a local task)."""
         return not self.unattended
 
     def window_tools(self, thread=None):
@@ -2830,12 +2834,12 @@ class JarvisApp(App):
         return {"jsonrpc": "2.0", "id": message_id, "result": result}
 
     async def enter_auto_manager(self):
-        """Jarvis asked for manager mode and its turn is over: turn it on, and send it back to
+        """Benji asked for manager mode and its turn is over: turn it on, and send it back to
         the task as the coordinator."""
         reason, self.auto_manager_reason = self.auto_manager_reason, None
         if self.manager is not None or self.busy:
             return
-        await self.note("Jarvis turned project manager mode on for this" + (f": {reason}" if reason else "") + ".")
+        await self.note("Benji turned project manager mode on for this" + (f": {reason}" if reason else "") + ".")
         await self.cmd_manager("")
         if self.manager is not None and self.engine is not None and self.engine.running:
             message_uuid = str(uuid.uuid4())
@@ -2930,10 +2934,10 @@ class JarvisApp(App):
         local = [Text.assemble((f"/{name}", f"bold {theme.ACCENT}"), "  ", (d, theme.DIM))
                  for name, d in LOCAL_COMMANDS.items()]
         engine = [n for n, c in self.commands.items() if not n.startswith("__") and n not in LOCAL_COMMANDS]
-        rows = [Text(f"Jarvis {__version__}, with Claude Code v{self.info.get('claude_code_version', '?')} "
+        rows = [Text(f"Benji {__version__}, with Claude Code v{self.info.get('claude_code_version', '?')} "
                      "doing the work underneath.", style="bold"), Text(""),
                 Text("Shortcuts", style=f"bold {theme.ACCENT}"), shortcuts(), Text(""),
-                Text("Jarvis's commands", style=f"bold {theme.ACCENT}"), *local, Text(""),
+                Text("Benji's commands", style=f"bold {theme.ACCENT}"), *local, Text(""),
                 Text("Claude Code's commands and skills (type / to see them with descriptions)",
                      style=f"bold {theme.ACCENT}"),
                 Text("  ".join(f"/{n}" for n in sorted(engine)), style=theme.DIM)]
@@ -3097,7 +3101,7 @@ class JarvisApp(App):
             self.set_tab_title(title)
 
     def set_tab_title(self, title):
-        """The terminal tab's title: the conversation's, or Jarvis (None) for a new one."""
+        """The terminal tab's title: the conversation's, or Benji (None) for a new one."""
         self.tab_title = title
         if title is None:
             self.titled = None
@@ -3109,7 +3113,7 @@ class JarvisApp(App):
             self.show_tab_title()
 
     def show_tab_title(self):
-        clean = re.sub(r"[\x00-\x1f\x7f]", "", ("✓ " if self.finished else "") + (self.tab_title or "Jarvis"))
+        clean = re.sub(r"[\x00-\x1f\x7f]", "", ("✓ " if self.finished else "") + (self.tab_title or "Benji"))
         self.title_shown = clean
         driver = getattr(self, "_driver", None)
         if sys.stdout.isatty():
@@ -3242,7 +3246,7 @@ class JarvisApp(App):
                                                    self.effort and f"{self.effort} effort") if x)
                 rows.append((label, value))
                 if label == "Version":
-                    rows.append(("Jarvis", f"{__version__} (this window)"))
+                    rows.append(("Benji", f"{__version__} (this window)"))
                 if label == "Session ID" and self.session_id:
                     path = sessions.find_session(self.cwd, self.session_id)
                     if path:
@@ -3342,10 +3346,10 @@ class JarvisApp(App):
             self.footer.flash("Nothing to copy yet")
             return
         self.copy_text(replies[-1].text)
-        self.footer.flash("Copied Jarvis's last reply")
+        self.footer.flash("Copied Benji's last reply")
 
     async def cmd_export(self, args):
-        name = args or time.strftime("jarvis-%Y-%m-%d-%H%M.txt")
+        name = args or time.strftime("benji-%Y-%m-%d-%H%M.txt")
         path = os.path.join(self.cwd, os.path.expanduser(name))
         text = "\n\n".join(p for p in (e.plain() for e in self.transcript.all_entries() if isinstance(e, Entry)) if p)
         try:
@@ -3363,7 +3367,7 @@ class JarvisApp(App):
         env = clean_environment()
         started = time.time()
         with self.hand_over():
-            print("\nOpening this conversation in regular Claude Code. Exit it (/exit) to come back to Jarvis.\n",
+            print("\nOpening this conversation in regular Claude Code. Exit it (/exit) to come back to Benji.\n",
                   flush=True)
             subprocess.run(argv, cwd=self.cwd, env=env)
         self.set_tab_title(self.tab_title)  # Claude Code titled the tab its own way
@@ -3461,7 +3465,7 @@ class JarvisApp(App):
             self.last_escape = now
 
     def action_cycle_mode(self):
-        if isinstance(self.dialog, (SettingsPanel, JarvisSettingsPanel)):
+        if isinstance(self.dialog, (SettingsPanel, BenjiSettingsPanel)):
             self.dialog.press("shift+tab", None)
             self.dialog.redraw()
             return
@@ -3612,7 +3616,7 @@ class JarvisApp(App):
             self.dialog.dialog_key("pageup" if direction < 0 else "pagedown")
             self.dialog.redraw()
             return
-        if isinstance(self.dialog, JarvisSettingsPanel):
+        if isinstance(self.dialog, BenjiSettingsPanel):
             self.dialog.press("pageup" if direction < 0 else "pagedown", None)
             self.dialog.redraw()
             return
@@ -3658,7 +3662,7 @@ class JarvisApp(App):
 
     def recovered(self, took):
         log = watchdog.LOG.replace(os.path.expanduser("~"), "~", 1)
-        self.footer.flash(f"Jarvis was stuck for {took:.0f}s · what it was doing is in {log}", 8)
+        self.footer.flash(f"Benji was stuck for {took:.0f}s · what it was doing is in {log}", 8)
 
     async def quit(self):
         if self.manager is not None:

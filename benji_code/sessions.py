@@ -1,11 +1,13 @@
 """Claude Code's saved conversations and prompt history, read the way Claude Code keeps them,
-so /resume and the up arrow see the same things in Jarvis and in plain Claude Code.
+so /resume and the up arrow see the same things in Benji and in plain Claude Code.
 
 Conversations: ~/.claude/projects/<project>/<session-id>.jsonl, one record per line.
 Prompt history: ~/.claude/history.jsonl, one line per prompt, tagged with its project.
-/manager's threads: ~/.claude/jarvis-manager/<coordinator's session-id>.json, so reopening a
+/manager's threads: ~/.claude/benji-manager/<coordinator's session-id>.json, so reopening a
 conversation that was in manager mode brings its threads back.
-Conversations marked with /finished: ~/.claude/jarvis-finished.json, a list of session ids.
+Conversations marked with /finished: ~/.claude/benji-finished.json, a list of session ids.
+Both were jarvis-manager and jarvis-finished.json before the rename to Benji, still read
+(OLD_MANAGERS, OLD_FINISHED) while windows from before it run.
 """
 
 import json
@@ -14,13 +16,16 @@ import re
 import time
 from dataclasses import dataclass
 
+from . import names
 from .budget import without_context
 
 CLAUDE_DIR = os.path.expanduser("~/.claude")
 PROJECTS = os.path.join(CLAUDE_DIR, "projects")
 HISTORY = os.path.join(CLAUDE_DIR, "history.jsonl")
-MANAGERS = os.path.join(CLAUDE_DIR, "jarvis-manager")
-FINISHED = os.path.join(CLAUDE_DIR, "jarvis-finished.json")
+MANAGERS = os.path.join(CLAUDE_DIR, "benji-manager")
+FINISHED = os.path.join(CLAUDE_DIR, "benji-finished.json")
+OLD_MANAGERS = os.path.join(CLAUDE_DIR, "jarvis-manager")
+OLD_FINISHED = os.path.join(CLAUDE_DIR, "jarvis-finished.json")
 
 PASTED = re.compile(r"\[Pasted text #(\d+)(?: \+\d+ lines)?\]")
 NOT_A_PROMPT = ("<command-", "<local-command-", "<bash-", "<system-reminder>", "Caveat:",
@@ -54,7 +59,7 @@ def prompt_text(message):
         content = "\n".join(texts)
     if not isinstance(content, str) or not content.strip():
         return None
-    content = without_context(content)  # /budget's line for Jarvis, sent along with the prompt
+    content = without_context(content)  # /budget's line for Benji, sent along with the prompt
     if content.lstrip().startswith(NOT_A_PROMPT):
         return None
     return content.strip()
@@ -237,7 +242,7 @@ def load_conversation(path):
 def finished_sessions():
     """Session ids of the conversations marked finished."""
     try:
-        with open(FINISHED) as f:
+        with open(names.newest(FINISHED, OLD_FINISHED)) as f:
             ids = json.load(f)
     except (OSError, ValueError):
         return set()
@@ -260,14 +265,15 @@ def set_finished(session_id, finished=True):
 
 # /manager's threads ---------------------------------------------------------------------
 
-def _manager_path(session_id):
-    return os.path.join(MANAGERS, re.sub(r"[^A-Za-z0-9-]", "-", session_id) + ".json")
+def _manager_path(session_id, directory=None):
+    return os.path.join(directory or MANAGERS, re.sub(r"[^A-Za-z0-9-]", "-", session_id) + ".json")
 
 
 def load_manager(session_id):
     """The threads saved for a conversation in manager mode, oldest first ([] if none)."""
+    path = names.newest(_manager_path(session_id), _manager_path(session_id, OLD_MANAGERS))
     try:
-        with open(_manager_path(session_id)) as f:
+        with open(path) as f:
             threads = json.load(f).get("threads")
     except (OSError, ValueError, AttributeError):
         return []
@@ -280,8 +286,9 @@ def save_manager(session_id, threads):
     path = _manager_path(session_id)
     try:
         if not threads:
-            if os.path.exists(path):
-                os.remove(path)
+            for gone in (path, _manager_path(session_id, OLD_MANAGERS)):
+                if os.path.exists(gone):
+                    os.remove(gone)
             return
         os.makedirs(MANAGERS, exist_ok=True)
         with open(path + ".tmp", "w") as f:
@@ -294,13 +301,15 @@ def save_manager(session_id, threads):
 def manager_sessions():
     """(coordinators' session ids, their threads' session ids), from every saved manager."""
     managers, threads = set(), set()
-    try:
-        names = [n for n in os.listdir(MANAGERS) if n.endswith(".json")]
-    except OSError:
-        return managers, threads
-    for name in names:
+    paths = []
+    for directory in (MANAGERS, OLD_MANAGERS):
         try:
-            with open(os.path.join(MANAGERS, name)) as f:
+            paths += [os.path.join(directory, n) for n in os.listdir(directory) if n.endswith(".json")]
+        except OSError:
+            continue
+    for path in paths:
+        try:
+            with open(path) as f:
                 saved = json.load(f)
             managers.add(saved["session"])
             threads.update(t["session"] for t in saved["threads"] if t.get("session"))
@@ -320,7 +329,7 @@ def time_ago(timestamp, now=None):
 # Prompt history ---------------------------------------------------------------------------
 
 def read_history(cwd, limit=1000):
-    """Prompts typed in this directory (in Jarvis or Claude Code), newest first, no repeats."""
+    """Prompts typed in this directory (in Benji or Claude Code), newest first, no repeats."""
     try:
         with open(HISTORY, "rb") as f:
             f.seek(0, os.SEEK_END)

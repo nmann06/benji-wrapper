@@ -1,12 +1,12 @@
 """How a tool call reads in the transcript, the way Claude Code draws it:
 
-    ● Update(jarvis/timers.py)
-      ⎿  Updated jarvis/timers.py with 2 additions and 1 removal
+    ● Update(benji/timers.py)
+      ⎿  Updated benji/timers.py with 2 additions and 1 removal
            10      def snooze(self):
            11 -        pass
            11 +        self.reset()
 
-title() gives the "Update(jarvis/timers.py)" part; result() the lines under the ⎿.
+title() gives the "Update(benji/timers.py)" part; result() the lines under the ⎿.
 Everything here returns Rich renderables and is pure, so it can be tested on its own.
 """
 
@@ -30,7 +30,7 @@ RUNNING_COMMAND = 3      # rows of a Bash command shown while it runs; one row o
 HOME = os.path.expanduser("~")
 
 # Bookkeeping Claude Code doesn't show as tool calls: the task list (drawn under the spinner)
-# and loading deferred tools, and the line Jarvis speaks (spoken.py). ctrl+o shows them.
+# and loading deferred tools, and the line Benji speaks (spoken.py). ctrl+o shows them.
 QUIET_TOOLS = {"TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch", "mcp__window__say"}
 
 
@@ -51,7 +51,7 @@ def one_line(text, limit=120):
 
 
 def mcp_name(name):
-    """mcp__claude_ai_Jarvis__get_weather -> ("claude_ai_Jarvis", "get_weather")."""
+    """mcp__claude_ai_Benji__get_weather -> ("claude_ai_Benji", "get_weather")."""
     parts = name.split("__")
     if len(parts) >= 3 and parts[0] == "mcp":
         return parts[1], "__".join(parts[2:])
@@ -453,7 +453,7 @@ def rejected():
 
 
 def interrupted():
-    return block([Text("Interrupted · What should Jarvis do instead?", style=theme.ERROR)])
+    return block([Text("Interrupted · What should Benji do instead?", style=theme.ERROR)])
 
 
 def cut_off():

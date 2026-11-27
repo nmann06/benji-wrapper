@@ -1,6 +1,6 @@
 """Runs of tool calls folding to one line (runs.py), without a window."""
 
-from jarvis_code import runs, theme
+from benji_code import runs, theme
 
 
 class Tool:
@@ -82,7 +82,7 @@ def test_words_end_a_run_and_the_next_call_starts_another():
     first = [Tool(), Tool()]
     for call in first:
         transcript.add(call)
-    transcript.add(Other())  # Jarvis's reply (or a prompt, a notice, an error)
+    transcript.add(Other())  # Benji's reply (or a prompt, a notice, an error)
     second = [Tool(), Tool(), Tool()]
     for call in second:
         transcript.add(call)

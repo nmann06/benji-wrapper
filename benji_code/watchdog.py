@@ -7,7 +7,7 @@ than you'd think: an ssh link that stalls (wifi, Tailscale finding a new route, 
 asleep) once its buffers fill, and a Windows console window (PowerShell's own, not Windows
 Terminal) for as long as a click has text selected in it. Output takes the wait out: past the
 backlog, what's drawn is left out, and the whole screen is drawn again once the terminal reads.
-On Windows, install() also turns the console's QuickEdit off, so a click goes to Jarvis instead
+On Windows, install() also turns the console's QuickEdit off, so a click goes to Benji instead
 of starting a selection, and gives Textual's timers a sleep that doesn't hold a thread (see
 steady_timers).
 
@@ -26,7 +26,7 @@ import time
 
 from textual.drivers._writer_thread import WriterThread
 
-LOG = os.path.expanduser("~/.claude/jarvis-window-hangs.log")
+LOG = os.path.expanduser("~/.claude/benji-window-hangs.log")
 LOG_LIMIT = 2 * 1024 * 1024  # past this it starts again (the last one is kept as .old)
 STALL = 8.0                  # seconds without drawing before the watchdog writes it down
 TERMINAL_STALL = 3.0         # seconds the terminal can go without reading before that's written down
@@ -146,7 +146,7 @@ class Watchdog:
                 pass
         global drained_listener
         drained_listener = self.drained
-        threading.Thread(target=self.watch, name="jarvis-watchdog", daemon=True).start()
+        threading.Thread(target=self.watch, name="benji-watchdog", daemon=True).start()
 
     def stop(self):
         global drained_listener
@@ -212,7 +212,7 @@ class Watchdog:
         self.log.write("\n")
 
     def drained(self, behind):
-        """The terminal read again after Jarvis got ahead of it (from the writer thread)."""
+        """The terminal read again after Benji got ahead of it (from the writer thread)."""
         if behind >= TERMINAL_STALL:
             self.write(f"the terminal didn't read for {behind:.0f}s; the window carried on and redrew")
         self.loop.call_soon_threadsafe(self.app.redraw_all)

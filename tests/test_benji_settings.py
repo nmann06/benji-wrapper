@@ -1,9 +1,9 @@
-"""/jarvis settings, against a fake jarvis.settings (the real one is in ~/jarvis)."""
+"""/benji settings, against a fake benji.settings (the real one is in ~/benji)."""
 
 import pytest
 
-from jarvis_code import jarvis_settings
-from jarvis_code.jarvis_settings import JarvisSettingsPage, JarvisSettingsPanel
+from benji_code import benji_settings
+from benji_code.benji_settings import BenjiSettingsPage, BenjiSettingsPanel
 
 from test_app import SIZE, home, make, ready, send, until  # noqa: F401 (home is a fixture)
 
@@ -14,7 +14,7 @@ def S(key, category, label, kind, default, value=None, choices=None, **more):
             "value": value, **more}
 
 
-class FakeJarvis:
+class FakeBenji:
     def __init__(self):
         self.settings = [
             S("CLAUDE_MODEL", "Claude", "Model", "choice", "claude-haiku-5-5",
@@ -36,27 +36,35 @@ class FakeJarvis:
             s["value"] = None if args[2] == "default" else args[2]
             return {"message": f"{s['label']}: {args[2]}.", "restart": s["key"] != "DND"}
         if args[0] == "restart":
-            return {"message": "Jarvis restarted with the new settings.", "restart": False}
+            return {"message": "Benji restarted with the new settings.", "restart": False}
         raise AssertionError(args)
 
 
 @pytest.fixture
 def fake(monkeypatch):
-    jarvis = FakeJarvis()
-    monkeypatch.setattr(jarvis_settings, "run", jarvis.run)
-    return jarvis
+    benji = FakeBenji()
+    monkeypatch.setattr(benji_settings, "run", benji.run)
+    return benji
 
 
 def value(fake, key):
     return next(s for s in fake.settings if s["key"] == key)["value"]
 
 
-async def open_page(pilot):
-    await send(pilot, "/jarvis settings")
-    await until(pilot, lambda: isinstance(pilot.app.screen, JarvisSettingsPage))
+async def open_page(pilot, command="/benji settings"):
+    await send(pilot, command)
+    await until(pilot, lambda: isinstance(pilot.app.screen, BenjiSettingsPage))
     panel = pilot.app.screen.panel
     await until(pilot, lambda: panel.data is not None)
     return panel
+
+
+async def test_the_old_command_still_opens_it(home, fake):
+    app = make(home)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        panel = await open_page(pilot, "/jarvis settings")
+        assert [s["key"] for s in panel.rows()] == ["CLAUDE_MODEL", "CLAUDE_THINKING"]
 
 
 async def test_categories_toggle_and_restart(home, fake):
@@ -73,9 +81,9 @@ async def test_categories_toggle_and_restart(home, fake):
         await pilot.press("enter", "backspace", "backspace", "backspace", "0", ".", "7", "enter")
         await until(pilot, lambda: value(fake, "WAKE_THRESHOLD") == "0.7")
         await pilot.press("escape")  # changes not applied yet: asks to restart
-        assert panel.leaving and isinstance(app.screen, JarvisSettingsPage)
+        assert panel.leaving and isinstance(app.screen, BenjiSettingsPage)
         await pilot.press("enter")
-        await until(pilot, lambda: not isinstance(app.screen, JarvisSettingsPage))
+        await until(pilot, lambda: not isinstance(app.screen, BenjiSettingsPage))
         assert ("restart",) in fake.calls
 
 
@@ -92,7 +100,7 @@ async def test_search_choice_and_secret(home, fake):
         await pilot.press("down", "enter")
         await until(pilot, lambda: value(fake, "CLAUDE_MODEL") == "claude-sonnet-5-5")
         await pilot.press("escape")  # clears the search
-        assert panel.search == "" and isinstance(app.screen, JarvisSettingsPage)
+        assert panel.search == "" and isinstance(app.screen, BenjiSettingsPage)
         for ch in "token":
             await pilot.press(ch)
         await pilot.press("enter")
@@ -115,20 +123,23 @@ async def test_do_not_disturb_needs_no_restart(home, fake):
         await until(pilot, lambda: value(fake, "DND") == "on")
         await pilot.pause(0.2)
         await pilot.press("escape")
-        await until(pilot, lambda: not isinstance(app.screen, JarvisSettingsPage))
+        await until(pilot, lambda: not isinstance(app.screen, BenjiSettingsPage))
         assert ("restart",) not in fake.calls
 
 
 def test_command_local_or_over_ssh(tmp_path, monkeypatch):
-    monkeypatch.setattr(jarvis_settings, "JARVIS", tmp_path / "jarvis")
+    monkeypatch.setattr(benji_settings, "BENJI", tmp_path / "benji")
+    monkeypatch.delenv("BENJI_HYDE", raising=False)
     monkeypatch.delenv("JARVIS_HYDE", raising=False)
-    assert jarvis_settings.command("list") is None
-    monkeypatch.setenv("JARVIS_HYDE", "nate@hyde")
-    argv, cwd = jarvis_settings.command("set", "TRELLO_BOARD", "my board")
-    assert argv[:4] == ["ssh", "-o", "BatchMode=yes", "-o"] and cwd is None
-    assert argv[-1].endswith("jarvis.settings set TRELLO_BOARD 'my board'")
-    python = tmp_path / "jarvis" / ".venv" / "bin" / "python"
+    assert benji_settings.command("list") is None
+    monkeypatch.setenv("JARVIS_HYDE", "nate@old")  # the old name still works
+    assert benji_settings.command("list")[0][-2] == "nate@old"
+    monkeypatch.setenv("BENJI_HYDE", "nate@hyde")
+    argv, cwd = benji_settings.command("set", "TRELLO_BOARD", "my board")
+    assert argv[:4] == ["ssh", "-o", "BatchMode=yes", "-o"] and cwd is None and argv[-2] == "nate@hyde"
+    assert argv[-1] == "cd ~/benji && .venv/bin/python -m benji.settings set TRELLO_BOARD 'my board'"
+    python = tmp_path / "benji" / ".venv" / "bin" / "python"
     python.parent.mkdir(parents=True)
     python.write_text("")
-    argv, cwd = jarvis_settings.command("list")
-    assert argv == [str(python), "-m", "jarvis.settings", "list"] and cwd == str(tmp_path / "jarvis")
+    argv, cwd = benji_settings.command("list")
+    assert argv == [str(python), "-m", "benji.settings", "list"] and cwd == str(tmp_path / "benji")

@@ -5,8 +5,8 @@ import json
 import pytest
 from textual.app import App
 
-from jarvis_code import runs, sessions, widgets
-from jarvis_code.widgets import (AssistantEntry, DoneEntry, EarlierButton, NoticeEntry, ThinkingEntry, ToolEntry,
+from benji_code import runs, sessions, widgets
+from benji_code.widgets import (AssistantEntry, DoneEntry, EarlierButton, NoticeEntry, ThinkingEntry, ToolEntry,
                                  Transcript, UserEntry, notice)
 from test_app import SIZE, entries, home, make, ready, send, text_of, until  # noqa: F401 (home is a fixture)
 

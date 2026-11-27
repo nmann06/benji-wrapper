@@ -9,7 +9,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def no_system_clipboard(monkeypatch):
     """Copies stay in the app (app.clipboard), off the desktop's clipboard."""
-    from jarvis_code import app
+    from benji_code import app
     monkeypatch.setattr(app, "system_copy", lambda text: False)
 
 
@@ -17,5 +17,15 @@ def no_system_clipboard(monkeypatch):
 def private_presence(monkeypatch, tmp_path):
     """Test windows report what they're doing in a folder of their own, not the real one that
     hyde's nightly restart reads."""
-    from jarvis_code import presence
-    monkeypatch.setattr(presence, "DIR", str(tmp_path / "jarvis-windows"))
+    from benji_code import presence
+    monkeypatch.setattr(presence, "DIR", str(tmp_path / "benji-windows"))
+
+
+@pytest.fixture(autouse=True)
+def no_old_state(monkeypatch, tmp_path):
+    """The window still reads its state under the names from before the rename to Benji; tests
+    never see the real ones."""
+    from benji_code import app, sessions
+    monkeypatch.setattr(app, "OLD_SETTINGS", str(tmp_path / "old" / "jarvis-window.json"))
+    monkeypatch.setattr(sessions, "OLD_MANAGERS", str(tmp_path / "old" / "jarvis-manager"))
+    monkeypatch.setattr(sessions, "OLD_FINISHED", str(tmp_path / "old" / "jarvis-finished.json"))

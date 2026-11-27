@@ -1,7 +1,7 @@
-"""Project manager mode (/manager): Jarvis as a coordinator that hands tasks to other Jarvises.
+"""Project manager mode (/manager): Benji as a coordinator that hands tasks to other Benjis.
 
 The coordinator is this window's own conversation, on the left. It gets tools to start and
-steer worker Jarvises ("threads") from an MCP server the window hosts itself (Engine's
+steer worker Benjis ("threads") from an MCP server the window hosts itself (Engine's
 sdk_mcp_servers): each thread is a `claude -p` of its own in the same folder, drawn in the pane
 on the right. The pane lists the threads by title, coloured by what each is doing (working,
 finished, waiting for you); Enter or → opens one in full, with its permission prompts and
@@ -33,14 +33,14 @@ from textual.containers import Vertical
 from textual.widget import Widget
 from textual.widgets import Input, Static
 
-from . import persona, runs, sessions, spoken, theme, tools
+from . import names, persona, runs, sessions, spoken, theme, tools
 from .engine import Engine, EngineError, usage_limit
 from .panels import strftime
 from .widgets import (AssistantEntry, DoneEntry, NoticeEntry, Spinner, ThinkingEntry, ToolEntry,
                       Transcript, UserEntry, elapsed, notice, repoint)
 
 SERVER = "manager"   # the MCP server's name: its tools are mcp__manager__*
-AUTO_SERVER = "window"  # outside manager mode: the one tool for Jarvis to turn it on (mcp__window__*)
+AUTO_SERVER = "window"  # outside manager mode: the one tool for Benji to turn it on (mcp__window__*)
 # /keepitgoin: a turn cut off by the usage limit carries on by itself once the limit resets,
 # at most this many times in a row (a limit that's still there when it says it reset). The
 # window's own turns and its threads' turns alike.
@@ -56,7 +56,7 @@ HISTORY_LIMIT = 300  # saved records redrawn in a reopened thread, as in the win
 
 MANAGER_PROMPT = """# Project manager mode
 This window is in project manager mode (/manager). You are the coordinator: you plan the \
-work and hand it to worker Jarvises, each a full Claude Code session of its own in this \
+work and hand it to worker Benjis, each a full Claude Code session of its own in this \
 folder with the same tools and permission mode as you. The owner watches the workers \
 ("threads") in a pane beside this conversation and steps in when one needs them.
 
@@ -102,7 +102,7 @@ and every thread's together. A <budget> line with their messages and thread upda
 is left; when it runs out, the window stops you and every thread, so plan to finish within it."""
 
 WORKER_PROMPT = """# Worker thread
-You are a worker in project manager mode: the coordinating Jarvis started this thread \
+You are a worker in project manager mode: the coordinating Benji started this thread \
 ("{title}") for one task, and the owner can watch it and step in. The first message is the \
 task, from the coordinator; later ones come from the coordinator, or from the owner typing \
 in this thread. Do the task fully, then end with a short report for the coordinator: what \
@@ -111,7 +111,7 @@ workers may be changing other parts of this folder at the same time, so keep to 
 and leave changes you didn't make alone."""
 
 SUB_MANAGER_PROMPT = """# Managing threads of your own
-You're also a manager for this task: you can hand parts of it to worker Jarvises of your own \
+You're also a manager for this task: you can hand parts of it to worker Benjis of your own \
 with the "manager" MCP server's tools (start_thread, message_thread, list_threads, read_thread, \
 stop_thread). Each worker sees only the prompt you give it, so give it everything it needs, and \
 its own area of the folder, and pick its model and effort for the task as the coordinator does \
@@ -128,7 +128,7 @@ LOADED = {"anthropic/alwaysLoad": True}  # not deferred behind ToolSearch
 THREAD = {"type": "integer", "description": "The thread's number"}
 TOOLS = [
     {"name": "start_thread", "_meta": LOADED,
-     "description": "Start a worker Jarvis (a Claude Code session of its own, in this folder) on a "
+     "description": "Start a worker Benji (a Claude Code session of its own, in this folder) on a "
                     "task. Returns at once; a <thread-update> message comes when it finishes its turn.",
      "inputSchema": {"type": "object", "required": ["title", "prompt"], "properties": {
          "title": {"type": "string", "description": "2 to 6 words, for the owner's list of threads"},
@@ -155,10 +155,10 @@ TOOLS = [
 ]
 
 
-# Outside manager mode, Jarvis can turn it on itself for a task that's worth it.
+# Outside manager mode, Benji can turn it on itself for a task that's worth it.
 AUTO_MANAGER_PROMPT = """# Turning on project manager mode
 This window has a project manager mode (/manager): you become a coordinator that hands tasks to \
-worker Jarvises running at the same time, each a full Claude Code session of its own. It's off \
+worker Benjis running at the same time, each a full Claude Code session of its own. It's off \
 now. When the owner gives you a task that would go clearly faster in parallel and use the \
 owner's plan no worse, turn it on yourself with mcp__window__manager_mode before you start on \
 the work: a big job with several parts that can be done at the same time without getting in \
@@ -188,7 +188,7 @@ def tools_for(asker):
     start = dict(TOOLS[0], inputSchema=dict(TOOLS[0]["inputSchema"]))
     start["inputSchema"]["properties"] = {k: v for k, v in start["inputSchema"]["properties"].items()
                                           if k != "manager"}
-    start["description"] = start["description"].replace("worker Jarvis", "worker Jarvis of your own")
+    start["description"] = start["description"].replace("worker Benji", "worker Benji of your own")
     return [start] + TOOLS[1:]
 
 
@@ -224,7 +224,7 @@ def clock(when):
 
 
 class Thread:
-    """One worker Jarvis: its Claude Code, what it has done, and its view in the pane."""
+    """One worker Benji: its Claude Code, what it has done, and its view in the pane."""
 
     def __init__(self, manager, number, title, model=None, parent=None, is_manager=False, effort=None):
         self.manager, self.app = manager, manager.app
@@ -327,7 +327,7 @@ class Thread:
                              append_system_prompt=prompt_text, thinking_display=app.options.thinking_display,
                              sdk_mcp_servers=([SERVER] if self.is_manager else []) + ([AUTO_SERVER] if app.says() else []),
                              on_mcp=self.handle_mcp if self.is_manager or app.says() else None,
-                             env={"JARVIS_WINDOW": app.window_id},
+                             env={"BENJI_WINDOW": app.window_id},
                              command=app.options.engine_command, log_path=log)
         self.mode = mode
         try:
@@ -664,7 +664,7 @@ class Thread:
                 await self.fail(f"Claude Code stopped (exit code {msg.get('code')})." + (f"\n{tail}" if tail else ""))
         except Exception as e:  # a drawing problem must never stop the thread
             self.app.log.error(f"thread {self.number}, handling {kind}: {e!r}")
-            if os.environ.get("JARVIS_DEBUG"):
+            if names.env("DEBUG"):
                 raise
 
     def on_stream(self, msg):
@@ -818,7 +818,7 @@ class Thread:
                 response = await self.app.decide(request_id, request, view=self)
             except Exception as e:
                 self.app.log.error(f"thread {self.number}, permission dialog: {e!r}")
-                response = {"behavior": "deny", "message": f"Jarvis couldn't show the prompt: {e}"}
+                response = {"behavior": "deny", "message": f"Benji couldn't show the prompt: {e}"}
             if request_id in self.cancelled or engine is None or not engine.running:
                 continue
             try:

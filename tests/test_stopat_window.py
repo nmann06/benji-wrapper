@@ -10,7 +10,7 @@ import time
 import pytest
 from test_app import FAKE, epoch, home, make, notices, plan, read_plan, ready, send, stops, until, user_prompts
 
-from jarvis_code import app as app_module, budget, stopat
+from benji_code import app as app_module, budget, stopat
 
 
 async def manager_on(pilot, at=90):
@@ -141,7 +141,7 @@ def test_a_resumed_sessions_history_is_not_new_spend():
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux's parent-death signal")
 def test_claude_code_ends_when_its_window_is_killed(tmp_path):
-    script = ("import asyncio, sys\nfrom jarvis_code.engine import Engine\n"
+    script = ("import asyncio, sys\nfrom benji_code.engine import Engine\n"
               "async def main():\n"
               "    e = Engine(sys.argv[1], None, None, command=[sys.executable, '-c', sys.argv[2]])\n"
               "    async def nothing(*a, **k): return {}\n"

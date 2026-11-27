@@ -23,7 +23,7 @@ from .engine import DETACHED, reap
 MAX_IMAGE_BYTES = 5 * 1024 * 1024 * 3 // 4
 MAX_PATHS = 20
 IMAGE_REF = re.compile(r"\[Image #(\d+)\]")
-PASTE_DIR = os.path.join(tempfile.gettempdir(), "jarvis-paste")
+PASTE_DIR = os.path.join(tempfile.gettempdir(), "benji-paste")
 
 
 def image_type(data):
@@ -204,7 +204,7 @@ WINDOWS_CLIPBOARD = r"""
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 if ([Windows.Forms.Clipboard]::ContainsImage()) {
-  $path = [IO.Path]::Combine([IO.Path]::GetTempPath(), "jarvis-clipboard-$PID.png")
+  $path = [IO.Path]::Combine([IO.Path]::GetTempPath(), "benji-clipboard-$PID.png")
   [Windows.Forms.Clipboard]::GetImage().Save($path, [Drawing.Imaging.ImageFormat]::Png)
   "image`n$path"
 } elseif ([Windows.Forms.Clipboard]::ContainsFileDropList()) {
@@ -240,7 +240,7 @@ async def _windows_clipboard():
 
 
 async def _mac_clipboard():
-    path = os.path.join(tempfile.gettempdir(), f"jarvis-clipboard-{os.getpid()}.png")
+    path = os.path.join(tempfile.gettempdir(), f"benji-clipboard-{os.getpid()}.png")
     script = ['-e', 'set png to (the clipboard as «class PNGf»)',
               '-e', f'set f to open for access POSIX file "{path}" with write permission',
               '-e', 'write png to f', '-e', 'close access f']
