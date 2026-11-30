@@ -115,6 +115,7 @@ LOCAL_COMMANDS = {
     "keepitgoin": "Carry on by itself when a usage limit resets (/keepitgoin on|off; no args toggles)",
     "budget": "Give a task a share of the 5-hour window; it all stops once that's used (/budget 20%, /budget off)",
     "stop-at": "Stop when the plan reaches a % (/stop-at 90, /stop-at week 100, /stop-at once 100: this window only)",
+    "thinking-phrases": "The spinner's phrases while Benji works, or just \"Thinking\" (/thinking-phrases on|off)",
     "mute": "Benji stops saying when this window finishes (/mute again to unmute)",
     "colour": "Change the colour of the whole window (saved, for new windows too)",
     "rename": "Rename this conversation, and the terminal window's title with it",
@@ -544,6 +545,7 @@ class BenjiApp(App):
         self.context_pct = None
         self.limit_note = ""
         self.keep_going = load_setting("keep_going", True)  # /keepitgoin
+        theme.PHRASES = load_setting("thinking_phrases", True)  # /thinking-phrases
         self.stalled = None               # a turn hit the usage limit: when it resets (epoch seconds)
         self.kept_going = 0               # times in a row /keepitgoin has carried on
         self.window_id = uuid.uuid4().hex[:12]  # BENJI_WINDOW for its Claude Codes, which /mute goes by
@@ -1379,6 +1381,19 @@ class BenjiApp(App):
         else:
             await self.note("Keep it goin' is off: after a usage limit, Benji waits for you.")
 
+    async def cmd_thinking_phrases(self, args):
+        arg = args.lower()
+        if arg not in ("", "on", "off"):
+            self.footer.flash("Usage: /thinking-phrases [on|off]", 3)
+            return
+        theme.PHRASES = (arg == "on") if arg else not theme.PHRASES
+        save_setting("thinking_phrases", theme.PHRASES)
+        self.spinner.word = theme.verb()
+        if theme.PHRASES:
+            await self.note("Thinking phrases are on: the spinner cycles through them while Benji works.")
+        else:
+            await self.note('Thinking phrases are off: the spinner just says "Thinking".')
+
     async def cmd_budget(self, args):
         """/budget [n%|off] [task]: how much of the 5-hour window a task may use, Benji's turns
         and every /manager thread's together, counted from their own tokens (budget.py). The
@@ -1882,6 +1897,7 @@ class BenjiApp(App):
         self.turn_started = time.monotonic()
         self.tokens_done = self.tokens_current = 0
         presence.write(self)
+        theme.PHRASES = load_setting("thinking_phrases", True)  # another window may have changed it
         self.spinner.start()
         self.spinner.message = self.active_task()
         self.refresh_tasks()
@@ -2639,6 +2655,8 @@ class BenjiApp(App):
             await self.cmd_budget(args)
         elif name == "stop-at":
             await self.cmd_stop_at(args)
+        elif name == "thinking-phrases":
+            await self.cmd_thinking_phrases(args)
         elif name == "mute":
             await self.cmd_mute()
         elif name == "colour":

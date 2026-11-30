@@ -1163,6 +1163,29 @@ async def test_keepitgoin_carries_on_when_the_usage_limit_resets(home):
     assert make(home).keep_going  # saved: a new window reads it
 
 
+async def test_thinking_phrases_on_and_off(home):
+    app = make(home)
+    async with app.run_test(size=(160, 40)) as pilot:
+        await ready(pilot)
+        assert theme.PHRASES  # on unless turned off
+        assert theme.verb() in theme.VERBS
+        await send(pilot, "/thinking-phrases off")
+        await until(pilot, lambda: not theme.PHRASES)
+        assert json.loads((home / "benji-window.json").read_text()) == {"thinking_phrases": False}
+        assert theme.verb() == "Thinking"
+        await send(pilot, "/thinking-phrases")  # no args toggles
+        await until(pilot, lambda: theme.PHRASES)
+    theme.PHRASES = False
+    make(home)
+    assert theme.PHRASES  # saved: a new window reads it
+
+
+def test_thinking_phrases_all_show_before_any_repeats():
+    theme.PHRASES = True
+    theme._bag.clear()
+    assert sorted(theme.verb() for _ in theme.VERBS) == sorted(theme.VERBS)
+
+
 async def test_keepitgoin_without_a_rate_limit_event(home):
     """Claude Code often says the limit stopped a turn only in the turn's own message."""
     prompts = lambda: [m["message"]["content"] for m in sent(home) if m.get("type") == "user"]

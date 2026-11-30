@@ -663,6 +663,7 @@ class Spinner(Static):
         super().__init__(**kw)
         self.frame = 0
         self.word = "Working"
+        self.word_at = 0.0
         self.message = None
         self.mode = "requesting"
         self.started = 0.0
@@ -671,6 +672,7 @@ class Spinner(Static):
 
     def start(self):
         self.word = theme.verb()
+        self.word_at = time.monotonic()
         self.message = None
         self.mode = "requesting"
         self.started = time.monotonic()
@@ -686,6 +688,9 @@ class Spinner(Static):
         if not self.display:
             return
         self.frame += 1
+        if time.monotonic() - self.word_at >= theme.PHRASE_EVERY:
+            self.word = theme.verb()
+            self.word_at = time.monotonic()
         glyph = theme.SPINNER_FRAMES[self.frame // 2 % len(theme.SPINNER_FRAMES)]
         word = (self.message or self.word).rstrip("…").rstrip(".") + "…"
         text = Text()

@@ -69,18 +69,28 @@ RESULT = "⎿"
 SPINNER_FRAMES = ["·", "✢", "✶", "✻", "✽", "✽", "✻", "✶", "✢", "·"]
 
 VERBS = [
-    "Analysing", "Assembling", "Calculating", "Calibrating", "Charging the arc reactor",
-    "Compiling", "Computing", "Consulting the archives", "Cross-referencing", "Deliberating",
-    "Extrapolating", "Fabricating", "Indexing", "Modelling", "Optimising", "Pondering",
-    "Polishing the armour", "Reconfiguring", "Rendering", "Running diagnostics", "Scanning",
-    "Simulating", "Synthesising", "Triangulating", "Working",
+    "Helping single mothers", "Curing cancer", "Strokin' it", "Saving orphans from a burning building",
+    "Helping an old lady cross the street", "Stripping screw heads", "Breaking up a fight", "Playing with fire",
+    "Calling the cops", "Boobs", "Snapping bolts", "Stripping bolts", "Adding oil to the fire",
+    "Finding the right socket", "Throwing you under the bus", "(.)(.)", "Spinning my tires", "Combobulating",
+    "Reinventing the wheel", "Making up some bullshit",
 ]
+PHRASES = True  # /thinking-phrases: off shows just "Thinking"
+PHRASE_EVERY = 3  # seconds before the spinner moves on to the next phrase
 DONE_VERBS = ["Analysed", "Assembled", "Calculated", "Calibrated", "Computed", "Deliberated",
               "Synthesised", "Worked"]
 
 
+_bag = []
+
+
 def verb():
-    return random.choice(VERBS)
+    """The next phrase, through VERBS in a shuffled order so none repeats until all have shown."""
+    if not PHRASES:
+        return "Thinking"
+    if not _bag:
+        _bag.extend(random.sample(VERBS, len(VERBS)))
+    return _bag.pop()
 
 
 def done_verb():
