@@ -11,6 +11,9 @@ When one is reached, the window stops its turn and every thread's, as /budget do
 /keepitgoin on carries on by itself when that window resets (app.plan_stop_over). Something you
 send yourself while past one goes ahead: that threshold is waived until its window resets.
 
+A usage plan (usageplan.py: "all of this window and the next, none from 7:40 on") stands in
+for the 5-hour threshold while it lasts, and for the weekly one if it gives one.
+
 The plan's own readings decide: every reply's, from Benji and every thread, and get_usage's.
 An estimate from tokens only stands in while none has come for a while (app.USAGE_STALE).
 
@@ -18,6 +21,8 @@ Pure; the window keeps one StopAt and saves what to_settings() gives it.
 """
 
 import time
+
+from . import usageplan
 
 KINDS = ("five_hour", "seven_day")
 DEFAULTS = {"five_hour": 95, "seven_day": 100}
@@ -48,6 +53,7 @@ class StopAt:
         self.once = None   # {"percent", "until"}: the one-time 5-hour threshold, until its window ends
         if isinstance(once, dict) and isinstance(once.get("percent"), (int, float)):
             self.once = {"percent": once["percent"], "until": once.get("until")}
+        self.plan = usageplan.Plan.from_settings(saved.get("plan"))  # the usage plan, if one's set
         self.waived = {}   # kind -> when its window resets: you went on past it
 
     def to_settings(self):
@@ -56,6 +62,8 @@ class StopAt:
                  if value != DEFAULTS[kind]}
         if self.once is not None:
             saved["once"] = dict(self.once)
+        if self.plan is not None:
+            saved["plan"] = self.plan.to_settings()
         return saved or None
 
     def window(self, ends):
@@ -67,34 +75,47 @@ class StopAt:
         return False
 
     def expire(self, now=None):
-        """Drop the one-time threshold and waivers whose window has reset; True if anything went."""
+        """Drop the one-time threshold, the usage plan's steps that are over (the plan, once
+        they all are) and waivers whose window has reset; True if anything saved went."""
         now = time.time() if now is None else now
         changed = False
         if self.once is not None and self.once["until"] and self.once["until"] <= now:
             self.once, changed = None, True
+        if self.plan is not None and self.plan.expire(now):
+            changed = True
+            if self.plan.over(now):
+                self.plan = None
         for kind, until in list(self.waived.items()):
             if until and until <= now:  # (not known when: the 5-hour one goes when the window's over)
                 del self.waived[kind]
         return changed
 
     def threshold(self, kind, now=None):
-        """The % kind stops at now (None: it doesn't), the one-time one first."""
+        """The % kind stops at now (None: it doesn't): the usage plan's first, then the one-time one."""
         self.expire(now)
         if kind in self.waived:
             return None
+        if self.planned(kind, now):
+            return self.plan.share(kind, time.time() if now is None else now)
         if kind == "five_hour" and self.once is not None:
             return self.once["percent"]
         return self.limits[kind]
 
+    def planned(self, kind, now=None):
+        """Whether the usage plan decides kind's threshold now."""
+        now = time.time() if now is None else now
+        return self.plan is not None and self.plan.share(kind, now) is not None
+
     def follow(self, saved):
         """Take on what was saved, perhaps by another window; what's waived here stays."""
-        self.limits, self.once = saved.limits, saved.once
+        self.limits, self.once, self.plan = saved.limits, saved.once, saved.plan
 
     def waive(self, kind, until):
         self.waived[kind] = until
 
     def describe(self, now=None):
         """One line for /stop-at: what each window stops at."""
+        now = time.time() if now is None else now
         self.expire(now)
         parts = []
         for kind in KINDS:
@@ -103,6 +124,8 @@ class StopAt:
             if kind == "five_hour" and self.once is not None:
                 text = f"5-hour {self.once['percent']}% this window (then {limit}%)" if limit is not None else \
                     f"5-hour {self.once['percent']}% this window (then off)"
+            if self.planned(kind, now):
+                text = f"{LABELS[kind]} {self.plan.share(kind, now)}% for now, by the usage plan"
             if kind in self.waived:
                 text += ", waived until it resets"
             parts.append(text)

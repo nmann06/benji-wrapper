@@ -65,7 +65,7 @@ def parse(argv):
 def main(argv=None):
     args = parse(sys.argv[1:] if argv is None else argv)
     from .app import BenjiApp, Options, console_title  # after parsing, so --help is instant
-    from . import colour, theme, watchdog
+    from . import colour, replies, theme, watchdog
 
     if args.colour and colour.name_of(args.colour) is None:
         print(f"benji: no colour {args.colour!r} (there's {', '.join(colour.COLOURS)})", file=sys.stderr)
@@ -73,6 +73,8 @@ def main(argv=None):
     theme.BIG_LETTERS = not args.compact
 
     watchdog.install()  # a terminal that stops reading no longer freezes the window
+    if os.name != "nt":
+        replies.install()  # a terminal reply tmux let through late is no longer typed in the prompt
 
     options = Options(cwd=os.getcwd(), model=args.model, effort=args.effort,
                       permission_mode=args.mode, resume=args.resume, continue_last=args.continue_last,

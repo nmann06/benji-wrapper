@@ -34,7 +34,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.theme import Theme
 from textual.widgets import Markdown, Static
 
-from . import (__version__, attach, budget, colour, config_items, detach, extras, files, names, persona, presence, runs, sessions, spoken, stats, stopat, theme,
+from . import (__version__, attach, budget, colour, config_items, detach, extras, files, names, persona, presence, recall, runs, sessions, spoken, stats, stopat, theme, usageplan,
                tools, watchdog)
 from .engine import DETACHED, Engine, EngineError, claude_command, claude_path, clean_environment, reap, usage_limit
 from .benji_settings import BenjiSettingsPage, BenjiSettingsPanel
@@ -115,6 +115,7 @@ LOCAL_COMMANDS = {
     "keepitgoin": "Carry on by itself when a usage limit resets (/keepitgoin on|off; no args toggles)",
     "budget": "Give a task a share of the 5-hour window; it all stops once that's used (/budget 20%, /budget off)",
     "stop-at": "Stop when the plan reaches a % (/stop-at 90, /stop-at week 100, /stop-at once 100: this window only)",
+    "usage-plan": "Show the usage plan Benji follows across 5-hour windows (tell Benji to set one), or clear it (/usage-plan off)",
     "thinking-phrases": "The spinner's phrases while Benji works, or just \"Thinking\" (/thinking-phrases on|off)",
     "mute": "Benji stops saying when this window finishes (/mute again to unmute)",
     "colour": "Change the colour of the whole window (saved, for new windows too)",
@@ -521,6 +522,9 @@ class BenjiApp(App):
         self.thread_limit = thread_limit()  # /manager-thread-limit
         self.auto_manager = load_setting("manager_auto", True)  # Benji may turn manager mode on (/manager auto)
         self.auto_manager_reason = None  # it asked to, this turn: why
+        self.pull_up = None  # a conversation to switch to when the turn ends (open_conversation)
+        self.syncing = self.sync_again = False  # copying conversations to hyde (recall.push)
+        self.sync_error = None  # why the last copy didn't go
         self.renaming = False  # /rename ran: read the conversation's title again after it
         self.unattended = self.options.unattended  # until you type something here
         self.first_start = True    # --session-id and --name are for the first conversation only
@@ -587,6 +591,8 @@ class BenjiApp(App):
         self.agents = {}                  # background agents' task id -> their Claude Code
         self.week_ends = None             # when the weekly usage window resets (epoch seconds)
         self.reading_usage = False        # a get_usage is on its way (refresh_near_stop waits for it)
+        self.plan_setting = False         # this turn set the usage plan: it isn't stopped for it (end_turn checks)
+        self.plan_next = None             # when the usage plan's next step begins (watch_usage_plan's alarm)
 
     # Layout ---------------------------------------------------------------------------------
 
@@ -633,6 +639,7 @@ class BenjiApp(App):
         self.set_interval(USAGE_REFRESH, self.refresh_usage)
         self.set_interval(USAGE_NEAR_REFRESH, self.refresh_near_stop)
         self.set_interval(1, self.watch_budget)
+        self.watch_usage_plan()
         self.set_interval(presence.EVERY, lambda: presence.write(self))  # for hyde's nightly restart
         presence.write(self)
         if detach.session():
@@ -674,6 +681,7 @@ class BenjiApp(App):
             else:
                 await self.note(f"No conversation {resume} found; starting a new one.", theme.ERROR)
                 resume = None
+        self.run_worker(self.sync_conversations(), group="sync")
         if await self.start_engine(resume=resume):
             if resume or self.options.continue_last:
                 self.name_conversation()
@@ -798,6 +806,7 @@ class BenjiApp(App):
         if self.observing and self.observing[1] < asked and "five_hour" in self.usage:
             (spent, ended), self.observing = self.observing, None
             self.run_worker(self.learn_rate(spent, ended, self.usage["five_hour"]), group="budget-rate")
+        self.follow_stop_at()  # a usage plan another window set, say
         self.check_plan()
         self.update_footer()
 
@@ -842,6 +851,14 @@ class BenjiApp(App):
         change(saved)
         save_setting("stop_at", saved.to_settings())
         self.stop_at.follow(saved)
+        self.watch_usage_plan()
+
+    def follow_stop_at(self):
+        """Take on /stop-at and the usage plan as saved, perhaps by another window since."""
+        before = self.stop_at.to_settings()
+        self.stop_at.follow(stopat.StopAt(load_setting("stop_at", None)))
+        if self.stop_at.to_settings() != before:
+            self.watch_usage_plan()
 
     async def stop_engine(self):
         engine, self.engine = self.engine, None
@@ -912,13 +929,18 @@ class BenjiApp(App):
             spent = (f"budget {budget.pct(self.budget.used)} of {budget.pct(self.budget.limit)}"
                      if self.budget is not None else "")
             stop = self.plan_stop
-            if stop is not None:
+            if stop is not None and stop.get("plan") and stop["limit"] == 0:
+                stop_at = "usage plan: none from here on" if not stop["resets"] else \
+                    "usage plan: none till " + usageplan.clock(stop["resets"], time.time())
+            elif stop is not None:
                 stop_at = f"stopped at {stopat.LABELS[stop['kind']]} {stop['limit']}%"
                 if self.keep_going and stop["resets"]:
                     stop_at += " · keeps going " + strftime(datetime.fromtimestamp(stop["resets"]), "%-I:%M%p") \
                         .lower().replace(":00", "")
             elif "five_hour" in self.stop_at.waived:
                 stop_at = "stop-at waived until the reset"
+            elif self.stop_at.plan is not None and not self.stop_at.plan.over(time.time()):
+                stop_at = self.stop_at.plan.short(time.time())
             elif self.stop_at.once is not None:
                 stop_at = f"stops at {self.stop_at.once['percent']}% this window"
             elif self.near_stop("five_hour"):
@@ -1311,6 +1333,9 @@ class BenjiApp(App):
             self.end_turn()
             if self.auto_manager_reason is not None:
                 self.run_worker(self.enter_auto_manager(), group="auto-manager")
+            elif self.pull_up is not None:
+                self.run_worker(self.open_pulled_up(), group="pull-up")
+            self.run_worker(self.sync_conversations(), group="sync")
             if self.renaming:
                 self.renaming = False
                 self.titled = None  # read it again: Claude Code has just saved the new one
@@ -1617,9 +1642,11 @@ class BenjiApp(App):
     def plan_reached(self):
         """(kind, its limit, the %, whether that's estimated) of a threshold that's been reached,
         or None. A reading decides; the estimate only once none has come for USAGE_STALE, until
-        then it just has the usage read again."""
+        then it just has the usage read again. A usage plan that allows none now needs no reading."""
         for kind in stopat.KINDS:
             limit, used = self.stop_at.threshold(kind), self.plan_used(kind)
+            if limit == 0:
+                return kind, 0, used or 0, False
             if limit is None or used is None or used < limit:
                 continue
             if self.usage[kind] >= limit:
@@ -1652,6 +1679,8 @@ class BenjiApp(App):
         reading is on its way, which refresh_usage would cancel."""
         if self.session_ends and self.session_ends <= time.time():
             self.session_over()  # its alarm can be late: timers stand still while the laptop sleeps
+        if self.plan_next and self.plan_next <= time.time() - 2:
+            self.plan_boundary()  # so can the usage plan's
         if self.plan_stop is None and not self.halted and not self.reading_usage and self.anything_working() \
                 and self.near_stop():
             self.refresh_usage()
@@ -1662,16 +1691,39 @@ class BenjiApp(App):
         then goes ahead (go_past_stops)."""
         if self.plan_stop is not None or self.halted or not (starting or self.agents or self.anything_working()):
             return
+        if self.plan_setting and self.busy:
+            return  # the turn that set the usage plan finishes first, to tell you the plan
         reached = self.plan_reached()
         if reached is None:
             return
         kind, limit, used, estimated = reached
-        resets = self.session_ends if kind == "five_hour" else self.week_ends
-        self.plan_stop = {"kind": kind, "limit": limit, "used": used, "resets": resets, "estimated": estimated,
-                          "carry": self.busy or bool(self.queued)}
+        self.plan_stop = {"kind": kind, "limit": limit, "used": used, "resets": self.stop_resets(kind),
+                          "estimated": estimated, "carry": self.busy or bool(self.queued),
+                          "plan": self.stop_at.planned(kind)}
         self.stalled, self.auto_manager_reason = None, None  # the stop carries on at its reset
         self.run_worker(self.stop_for_plan(self.plan_stop), group="plan-stop")
         self.update_footer()
+
+    def stop_resets(self, kind):
+        """When a stop at kind's threshold may lift: its window's reset, or under the usage plan
+        the next time the plan allows some (None: it allows none from here on)."""
+        ends = self.session_ends if kind == "five_hour" else self.week_ends
+        if kind != "five_hour" or not self.stop_at.planned(kind):
+            return ends
+        return self.stop_at.plan.resumes(time.time(), ends)
+
+    def plan_stop_text(self, stop):
+        """What a stop says of why: the % and threshold, or the usage plan allowing none."""
+        if stop.get("plan") and stop["limit"] == 0:
+            return "The usage plan allows none of the plan's usage now."
+        label = stopat.LABELS[stop["kind"]]
+        if stop.get("plan"):
+            why = f"the usage plan's {stop['limit']}%"
+        else:
+            once = " this window" if stop["kind"] == "five_hour" and self.stop_at.once is not None else ""
+            why = f"stop-at {stop['limit']}%{once}"
+        return (f"{label.capitalize()} usage at ~{budget.pct(stop['used'])} ({why})"
+                + (", estimated." if stop.get("estimated") else "."))
 
     async def stop_for_plan(self, stop):
         """The plan reached a /stop-at threshold: Benji's turn and every thread's stop, as for a
@@ -1680,15 +1732,15 @@ class BenjiApp(App):
         this reset as well, and nothing starts meanwhile (Thread.park)."""
         threads = [t for t in self.manager.threads if t.busy or (t.status == "paused" and t.held_until is None)] \
             if self.manager is not None else []
-        label, resets = stopat.LABELS[stop["kind"]], stop["resets"]
-        once = " this window" if stop["kind"] == "five_hour" and self.stop_at.once is not None else ""
+        resets = stop["resets"]
         when = strftime(datetime.fromtimestamp(resets), "%-I:%M %p").lower() if resets else ""
+        if stop.get("plan") and resets and resets - time.time() > 20 * 3600:
+            when = usageplan.clock(resets, time.time())  # a day or more on: which day
         after = (f"carries on at {when} with /keepitgoin" if self.keep_going and resets else
-                 "send a message to go on")
-        await self.add(NoticeEntry(notice(
-            f"{label.capitalize()} usage at ~{budget.pct(stop['used'])} (stop-at {stop['limit']}%{once})"
-            + (", estimated." if stop.get("estimated") else ".")
-            + self.stopping(threads) + f" It {after}.", theme.WARNING), attached=False))
+                 "allows none from here on: send a message to go on, or /usage-plan off"
+                 if stop.get("plan") and not resets else "send a message to go on")
+        await self.add(NoticeEntry(notice(self.plan_stop_text(stop) + self.stopping(threads) + f" It {after}.",
+                                          theme.WARNING), attached=False))
         if self.plan_stop is not stop:
             return  # you went on already
         for thread in threads:
@@ -1730,10 +1782,20 @@ class BenjiApp(App):
         if self.plan_stop is not stop:
             return
         if reached := self.plan_reached():  # this one still, or the other window's
+            was_plan = stop.get("plan") and stop["limit"] == 0
             stop["kind"], stop["limit"], stop["used"], stop["estimated"] = reached
-            stop["resets"] = self.session_ends if reached[0] == "five_hour" else self.week_ends
-            self.alarm("plan-stop", time.time() + stopat.RECHECK,
-                       lambda: self.run_worker(self.plan_stop_over(stop), group="plan-stop"))
+            stop["plan"], stop["resets"] = self.stop_at.planned(reached[0]), self.stop_resets(reached[0])
+            self.update_footer()
+            if stop["plan"] and stop["limit"] == 0 and not was_plan:  # the window it waited for is the plan's none
+                await self.note(self.plan_stop_text(stop) + (
+                    f" Still holding, until {usageplan.clock(stop['resets'], time.time())}." if stop["resets"] else
+                    " Still holding, as it allows none from here on: send a message to go on, or /usage-plan off."))
+            if stop["plan"] and stop["resets"] is None:
+                return  # until you send something, or the plan changes
+            later = time.time() + stopat.RECHECK
+            if stop["plan"] and stop["resets"] and stop["resets"] > time.time():  # (a % reached: checked again soon)
+                later = stop["resets"] if stop["limit"] == 0 else min(later, stop["resets"])
+            self.alarm("plan-stop", later, lambda: self.run_worker(self.plan_stop_over(stop), group="plan-stop"))
             return
         self.plan_stop = None
         self.update_footer()
@@ -1760,6 +1822,13 @@ class BenjiApp(App):
         stop, self.plan_stop = self.plan_stop, None
         for kind in stopat.KINDS:
             limit, used = self.stop_at.threshold(kind), self.plan_used(kind)
+            if limit == 0:  # the usage plan allows none: waived for this 5-hour window
+                resets = self.session_ends if self.session_ends and self.session_ends > time.time() else None
+                self.stop_at.waive(kind, resets)
+                when = " at " + strftime(datetime.fromtimestamp(resets), "%-I:%M %p").lower() if resets else ""
+                await self.note("The usage plan allows none now: going on since you asked. It holds work again "
+                                f"once this 5-hour window resets{when} (/usage-plan off clears it).")
+                continue
             if limit is None or used is None:
                 continue
             stopped = stop and stop["kind"] == kind and (not stop["resets"] or stop["resets"] > time.time())
@@ -1770,7 +1839,8 @@ class BenjiApp(App):
             resets = self.session_ends if kind == "five_hour" else self.week_ends
             self.stop_at.waive(kind, resets)
             when = " at " + strftime(datetime.fromtimestamp(resets), "%-I:%M %p").lower() if resets else ""
-            await self.note(f"The {stopat.LABELS[kind]} usage is at ~{budget.pct(used)}, past stop-at {limit}%: "
+            past = f"the usage plan's {limit}%" if self.stop_at.planned(kind) else f"stop-at {limit}%"
+            await self.note(f"The {stopat.LABELS[kind]} usage is at ~{budget.pct(used)}, past {past}: "
                             f"going on since you asked. It won't stop for it again until it resets{when}.")
         if stop is not None:
             old = self.alarms.pop("plan-stop", None)
@@ -1778,6 +1848,129 @@ class BenjiApp(App):
                 old.stop()
             self.carry_on_held(CARRY_ON_PROMPT)
             self.update_footer()
+
+    # The usage plan --------------------------------------------------------------------------
+
+    async def cmd_usage_plan(self, args):
+        """/usage-plan [off]: the usage plan Benji follows across 5-hour windows (usageplan.py),
+        which it sets when you tell it one; off clears it. Saved for every window, as /stop-at is."""
+        word = args.strip().lower()
+        if word in ("off", "clear"):
+            if self.stop_at.plan is None:
+                self.footer.flash("No usage plan is set")
+                return
+            self.clear_usage_plan()
+            await self.note(f"Usage plan cleared. Benji stops at: {self.stop_at.describe()}.")
+            return
+        if word:
+            self.footer.flash("Usage: /usage-plan [off]. Tell Benji a plan to set one", 3)
+            return
+        self.follow_stop_at()
+        await self.note(self.usage_plan_line() + " /usage-plan off clears it." if self.stop_at.plan is not None else
+                        "No usage plan. Tell Benji one, like \"use all of this window and the next, but none from "
+                        "7:40 on\", and it holds all work (its own and every thread's) where the plan allows none.")
+
+    def usage_plan_line(self):
+        """The usage plan in a sentence ("Using all of this window (to 2:40pm) and ...")."""
+        plan = self.stop_at.plan
+        if plan is None or plan.over(time.time()):
+            return "No usage plan."
+        limit = self.stop_at.limits["five_hour"]
+        usual = f"the usual {limit}% stop-at" if limit is not None else "no stop-at"
+        return plan.describe(time.time(), self.session_ends, usual=usual)
+
+    def usage_plan_status(self):
+        """What show_usage_plan tells the window's Claude: the time, the windows' resets, the
+        usage, /stop-at and the plan."""
+        now = time.time()
+        exact = lambda when: datetime.fromtimestamp(when).strftime("%Y-%m-%d %H:%M")
+        lines = [f"Now: {exact(now)} local time ({datetime.fromtimestamp(now):%A})."]
+        if self.session_ends and self.session_ends > now:
+            used = f"{self.usage['five_hour']}% used, " if "five_hour" in self.usage else ""
+            later = usageplan.window_ends(self.session_ends + usageplan.WINDOW,
+                                          self.session_ends + 3 * usageplan.WINDOW)
+            lines.append(f"This 5-hour window: {used}resets {exact(self.session_ends)}. If work goes on back to "
+                         "back, the next ones reset at " + ", ".join(exact(t) for t in later) +
+                         " (each starts at the reset before it; one that starts later, with nothing working at "
+                         "the reset, resets later). Use those times for \"this window\", \"the next\", \"the 7:40 "
+                         "window\".")
+        else:
+            lines.append("No 5-hour window is on now that the window knows of: the next one starts with the next "
+                         "use and resets 5 hours after.")
+        if "seven_day" in self.usage:
+            week = f", resets {exact(self.week_ends)}" if self.week_ends else ""
+            lines.append(f"Weekly: {self.usage['seven_day']}% used{week}.")
+        lines.append(f"/stop-at: {self.stop_at.describe()}. /keepitgoin is {'on' if self.keep_going else 'off'}"
+                     + ("" if self.keep_going else ": work the plan holds waits for the owner instead of carrying "
+                                                   "on by itself") + ".")
+        if self.stop_at.plan is not None and not self.stop_at.plan.over(now):
+            lines.append("Usage plan: " + self.usage_plan_line())
+            lines.append("Steps: " + "; ".join(
+                f"{usageplan.words(use)} until {exact(until) if until else 'for good'}"
+                for start, until, use in self.stop_at.plan.spans() if until is None or until > now) + ".")
+        else:
+            lines.append("No usage plan is set.")
+        return "\n".join(lines)
+
+    async def usage_plan_tool(self, name, args):
+        """(text, is_error) for a usage plan window tool (usageplan.TOOLS)."""
+        if name == "show_usage_plan":
+            self.follow_stop_at()
+            return self.usage_plan_status(), False
+        if name == "clear_usage_plan":
+            if self.stop_at.plan is None:
+                return "There was no usage plan.", False
+            self.clear_usage_plan()
+            return f"Cleared. Benji stops at: {self.stop_at.describe()}. Tell the owner in a few words.", False
+        try:
+            made = usageplan.build(args.get("steps"), time.time(), self.session_ends, args.get("weekly"))
+        except ValueError as e:
+            return f"{e} Nothing changed.\n\n{self.usage_plan_status()}", True
+
+        def keep(saved):
+            saved.plan = made
+        self.save_stop_at(keep)
+        self.stop_at.waived.clear()  # what you went past before, the new plan decides now
+        self.plan_setting = self.busy
+        self.after_plan_change()
+        text = f"Set. {self.usage_plan_line()} Tell the owner the plan in about those words."
+        if not self.keep_going:
+            text += (" /keepitgoin is off, so work the plan holds won't carry on by itself when it allows some "
+                     "again: say so, and that /keepitgoin on changes it.")
+        if not (self.session_ends and self.session_ends > time.time()):
+            text += " (No 5-hour window was on, so the times are as given, not matched to resets.)"
+        return text, False
+
+    def clear_usage_plan(self):
+        self.save_stop_at(lambda saved: setattr(saved, "plan", None))
+        self.after_plan_change()
+
+    def after_plan_change(self):
+        """The usage plan changed: a stop waiting looks again at whether it still holds, and what's
+        working stops if the plan allows less now."""
+        self.update_footer()
+        stop = self.plan_stop
+        if stop is None:
+            self.check_plan()
+        elif stop.get("plan") or self.stop_at.planned(stop["kind"]):
+            self.run_worker(self.plan_stop_over(stop), group="plan-stop")
+
+    def watch_usage_plan(self):
+        """An alarm for when the usage plan's next step begins (or it ends): plan_boundary."""
+        plan = self.stop_at.plan
+        when = self.plan_next = plan.changes(time.time()) if plan is not None else None
+        if when is None:
+            old = self.alarms.pop("usage-plan", None)
+            if old is not None:
+                old.stop()
+            return
+        self.alarm("usage-plan", when, self.plan_boundary)
+
+    def plan_boundary(self):
+        """A step of the usage plan began, or the plan ended: what's working stops if it allows
+        less now, and a stop waiting looks again (it may allow some now)."""
+        self.save_stop_at(lambda saved: saved.expire(time.time()))  # watch_usage_plan: the next one
+        self.after_plan_change()
 
     async def detached_hint(self):
         """Over ssh, as the window opens: other windows waiting detached, and how to get to them."""
@@ -1912,6 +2105,9 @@ class BenjiApp(App):
         self.blocks.clear()
         self.waiting.clear()
         self.refresh_tasks()
+        if self.plan_setting:  # the turn that set the usage plan has said so: now it applies
+            self.plan_setting = False
+            self.check_plan()
 
     async def interrupt(self, now=False):
         if not self.busy or not self.engine:
@@ -2655,6 +2851,8 @@ class BenjiApp(App):
             await self.cmd_budget(args)
         elif name == "stop-at":
             await self.cmd_stop_at(args)
+        elif name == "usage-plan":
+            await self.cmd_usage_plan(args)
         elif name == "thinking-phrases":
             await self.cmd_thinking_phrases(args)
         elif name == "mute":
@@ -2800,12 +2998,13 @@ class BenjiApp(App):
 
     def window_tools(self, thread=None):
         """The window's own tools: manager_mode outside manager mode (unless /manager auto is
-        off), private/'s extras, and say. A /manager thread has say alone."""
+        off), the conversations and usage plan ones, private/'s extras, and say. A /manager
+        thread has say alone."""
         say = [spoken.TOOL] if self.says() else []
         if thread is not None:
             return say
         auto = AUTO_TOOLS if self.manager is None and self.auto_manager else []
-        return auto + extras.window_tools(self) + say
+        return auto + (recall.TOOLS if self.says() else []) + usageplan.TOOLS + extras.window_tools(self) + say
 
     async def handle_window_mcp(self, server_name, message, thread=None):
         """A JSON-RPC message to the window's own server (from a /manager thread's Claude Code, or
@@ -2833,6 +3032,10 @@ class BenjiApp(App):
                                           working=any(t.status in ("starting", "working", "paused") for t in mine))
             elif thread is not None:
                 text, failed = f"No tool {params.get('name')}", True
+            elif params.get("name") in recall.NAMES and self.says():
+                text, failed = await recall.call(self, params.get("name"), args)
+            elif params.get("name") in usageplan.NAMES:
+                text, failed = await self.usage_plan_tool(params.get("name"), args)
             elif extra is not None:
                 text, failed = extra
             elif params.get("name") != "manager_mode" or not self.auto_manager:
@@ -2850,6 +3053,35 @@ class BenjiApp(App):
         else:
             return {"jsonrpc": "2.0", "id": message_id, "error": {"code": -32601, "message": f"No method {method}"}}
         return {"jsonrpc": "2.0", "id": message_id, "result": result}
+
+    async def open_pulled_up(self):
+        """Benji found the conversation the owner asked for (open_conversation) and its turn is
+        over: switch to it."""
+        session_id, self.pull_up = self.pull_up, None
+        if session_id is None or self.busy:
+            return
+        await self.switch_session(session_id)
+
+    async def sync_conversations(self):
+        """Copy this computer's conversations to hyde (recall.push), one copy at a time; asked
+        again while copying, it copies again after."""
+        if self.syncing:
+            self.sync_again = True
+            return
+        self.syncing = True
+        try:
+            while True:
+                self.sync_again = False
+                try:
+                    await recall.push()
+                except (RuntimeError, OSError) as e:  # hyde's off or out of reach: next turn, then
+                    self.sync_error = str(e)
+                    return
+                self.sync_error = None
+                if not self.sync_again:
+                    return
+        finally:
+            self.syncing = False
 
     async def enter_auto_manager(self):
         """Benji asked for manager mode and its turn is over: turn it on, and send it back to

@@ -1740,6 +1740,22 @@ async def test_benji_turns_manager_mode_on_for_a_big_job(home):
         assert [e.text for e in entries(app, UserEntry)] == ["here's a big job"]
 
 
+async def test_benji_pulls_up_an_earlier_conversation_when_asked(home):
+    old = home / "projects" / sessions.project_dir(str(home)).rsplit(os.sep, 1)[1] / "0ld5e55i0n.jsonl"
+    old.parent.mkdir(parents=True, exist_ok=True)
+    old.write_text("".join(json.dumps(r) + "\n" for r in [
+        {"type": "user", "message": {"role": "user", "content": "fix the alarm clock"}, "cwd": str(home),
+         "sessionId": "0ld5e55i0n", "uuid": "u1"},
+        {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Alarm fixed."}]},
+         "cwd": str(home), "sessionId": "0ld5e55i0n", "uuid": "a1"}]))
+    app = make(home)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await send(pilot, "pull up: alarm")
+        await until(pilot, lambda: app.session_id == "0ld5e55i0n" and app.engine_state == "running")
+        assert "Alarm fixed." in replies(app)  # its history, shown again
+
+
 async def test_manager_auto_off_leaves_it_to_you(home):
     app = make(home)
     async with app.run_test(size=SIZE) as pilot:

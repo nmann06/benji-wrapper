@@ -29,3 +29,13 @@ def no_old_state(monkeypatch, tmp_path):
     monkeypatch.setattr(app, "OLD_SETTINGS", str(tmp_path / "old" / "jarvis-window.json"))
     monkeypatch.setattr(sessions, "OLD_MANAGERS", str(tmp_path / "old" / "jarvis-manager"))
     monkeypatch.setattr(sessions, "OLD_FINISHED", str(tmp_path / "old" / "jarvis-finished.json"))
+
+
+@pytest.fixture(autouse=True)
+def private_archive(monkeypatch, tmp_path):
+    """Conversations searched and pulled up are the test's own, and none are copied to hyde."""
+    from benji_code import archive, recall
+    monkeypatch.setattr(archive, "PROJECTS", str(tmp_path / "projects"))
+    monkeypatch.setattr(archive, "SYNCED", str(tmp_path / "benji-synced"))
+    monkeypatch.setattr(archive, "SENT", str(tmp_path / "benji-synced.json"))
+    monkeypatch.setattr(recall, "hyde", lambda: None)

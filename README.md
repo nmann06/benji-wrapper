@@ -23,6 +23,27 @@ it calls `mcp__window__say` (kind `done` or `need`; `benji_code/spoken.py`), the
 `deploy/claude-hook.py`, which says it once for that session only, else its usual line.
 Threads have `say` too; local tasks and plain Claude Code sessions don't.
 
+Every computer's conversations are kept together on hyde (`benji_code/archive.py`): a window
+elsewhere copies its own there after each turn, over ssh to `BENJI_HYDE`, into
+`~/.claude/benji-synced/<computer>/`, sending only what each gained since. Benji reads them
+(`find_conversations`, `read_conversation`, by voice or in Discord), and the window's Claude
+can pull one up when asked ("pull up the one where we fixed the alarm"): it finds it with
+`find_conversations` and `open_conversation` switches the window to it when the turn ends,
+copying it here first if it's from another computer (`benji_code/recall.py`).
+
+You can tell the window's Claude how much of the coming 5-hour usage windows to use ("use all of
+this window and the next, but none in the 7:40 window and on", "only 50% of the next one", "stop
+at 6pm"). It reads the reset times with `show_usage_plan`, sets a usage plan with
+`set_usage_plan` (steps of all / none / up to N% until a local time) and says it back ("Using all
+of this window (to 2:40pm) and the next (to 7:40pm), then nothing from 7:40pm on"). While a step
+is on, its share stands in for `/stop-at`'s 5-hour one: where it allows none or its % is used,
+the window holds its own work and every `/manager` thread's, and with `/keepitgoin` on carries on
+by itself when the plan allows some again; with nothing allowed from some time on, it stays
+stopped. What you send yourself still goes ahead, until that 5-hour window resets. The plan is
+saved with `/stop-at` (`~/.claude/benji-window.json`), so every window, and one opened later,
+follows it; the footer shows it ("plan all till 7:40pm, then none"), and `/usage-plan` shows it
+in full or clears it (`/usage-plan off`). `benji_code/usageplan.py` does it.
+
 Benji was called Jarvis before, and the old names still work for now (`benji_code/names.py`):
 `jarvis` and `/jarvis settings`, `JARVIS_*` variables (read after `BENJI_*`), the window's
 saved state under `~/.claude/jarvis-*` (read when it's newer than the `benji-*` one), and

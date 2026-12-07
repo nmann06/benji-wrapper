@@ -189,6 +189,17 @@ def turn(prompt, message_uuid=None):
             reply = mcp("manager", "tools/call", {"name": "start_thread", "arguments": args}, 51)
             tool_result("toolu_first", reply["result"]["content"])
         stream_text(mid, 1, "A thread has the first part.")
+    elif "pull up:" in p and "open_conversation" in window_tools:  # "pull up: <words it's about>"
+        args = {"search": prompt.split("pull up:", 1)[1].strip()}
+        tool_use(mid, "toolu_find", "mcp__window__find_conversations", args)
+        reply = mcp("window", "tools/call", {"name": "find_conversations", "arguments": args}, 53)
+        found = reply["result"]["content"][0]["text"]
+        tool_result("toolu_find", reply["result"]["content"])
+        args = {"id": found.split(" ", 1)[0]}
+        tool_use(mid, "toolu_open", "mcp__window__open_conversation", args)
+        reply = mcp("window", "tools/call", {"name": "open_conversation", "arguments": args}, 54)
+        tool_result("toolu_open", reply["result"]["content"], is_error=reply["result"].get("isError", False))
+        stream_text(mid, 1, "Opening it.")
     elif "say line:" in p and "say" in window_tools:  # picks what Benji speaks: "say line: <kind> <the line>"
         kind, line = prompt.split("say line:", 1)[1].strip().split(" ", 1)
         args = {"kind": kind, "line": line}
