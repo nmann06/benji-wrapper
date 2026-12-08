@@ -15,6 +15,7 @@ from test_app import SIZE, entries, home, make, ready, send, text_of, until  # n
 def small(monkeypatch):
     """Keep 6 entries mounted, put away past 8, bring back 4 a click."""
     monkeypatch.setattr(widgets, "TRANSCRIPT_KEEP", 6)
+    monkeypatch.setattr(widgets, "TRANSCRIPT_MESSAGES", 1000)  # only the entry cap, unless a test sets it
     monkeypatch.setattr(widgets, "TRANSCRIPT_SLACK", 2)
     monkeypatch.setattr(widgets, "TRANSCRIPT_BATCH", 4)
 
@@ -199,3 +200,35 @@ async def test_a_threads_transcript_puts_entries_away_too(home):
         calls = [e for e in transcript.entries() if isinstance(e, ToolEntry)]
         assert [t.display for t in calls] == [False, False, True, False, True]
         assert calls[2].header_view.content.plain.endswith("(+2 more · 1 failed)")
+
+
+async def test_keeps_from_the_last_prompts_and_replies(monkeypatch):
+    monkeypatch.setattr(widgets, "TRANSCRIPT_MESSAGES", 3)
+    monkeypatch.setattr(widgets, "TRANSCRIPT_KEEP", 100)
+    async with Box().run_test(size=(80, 20)):
+        made = [UserEntry("a"), AssistantEntry("b"), tool(1), tool(2), UserEntry("c"), tool(3),
+                AssistantEntry("d")]
+        assert Transcript.keep_for(made) == 6  # from "b": three messages and the calls between them
+        monkeypatch.setattr(widgets, "TRANSCRIPT_KEEP", 4)
+        assert Transcript.keep_for(made) == 4  # never past the entry cap
+        assert Transcript.keep_for(made[:2]) == 2
+
+
+async def test_scrolling_to_the_top_brings_earlier_back(monkeypatch):
+    monkeypatch.setattr(widgets, "TRANSCRIPT_MESSAGES", 4)
+    monkeypatch.setattr(widgets, "TRANSCRIPT_KEEP", 100)
+    app = Box()
+    async with app.run_test(size=(80, 10)) as pilot:
+        transcript = app.query_one(Transcript)
+        transcript.anchor()  # following the end, as the window's does
+        for n in range(12):
+            await app.add(UserEntry(f"prompt {n}"))
+            await app.add(AssistantEntry(f"answer {n}"))
+            await pilot.pause()
+        assert transcript.stash and len(transcript.entries()) <= 4 + 2
+        hidden = len(transcript.stash)
+        transcript.scroll_end(animate=False)
+        await pilot.pause()
+        transcript.scroll_home(animate=False)
+        # Brought back above, with the view kept on what was at the top (so not at 0).
+        await until(pilot, lambda: len(transcript.stash) < hidden and transcript.scroll_y > 0)

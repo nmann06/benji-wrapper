@@ -30,7 +30,8 @@ REMOTE = "python3 -I ~/benji-wrapper/benji_code/archive.py"  # this file, run on
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 NOT_A_PROMPT = ("<command-", "<local-command-", "<bash-", "<system-reminder>", "Caveat:",
                 "[Request interrupted")
-BUDGET = re.compile(r"\s*<budget>.*?</budget>\s*", re.S)  # the window's /budget line (budget.py)
+# The window's /budget line (budget.py) and its note of what was said to Benji (elsewhere.py)
+BUDGET = re.compile(r"\s*<(budget|benji-elsewhere)>.*?</\1>\s*", re.S)
 COMMON = {"the", "and", "for", "that", "this", "with", "about", "where", "what", "when", "which",
           "was", "were", "did", "had", "have", "our", "you", "your", "from", "conversation",
           "conversations", "chat", "talked", "talk", "session", "benji", "claude", "pull", "up"}
@@ -75,7 +76,7 @@ def prompt_text(message):
         content = "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
     if not isinstance(content, str) or not content.strip():
         return None
-    if "<budget>" in content:
+    if "<budget>" in content or "<benji-elsewhere>" in content:
         content = BUDGET.sub("\n\n", content)
     content = content.strip()
     return None if not content or content.startswith(NOT_A_PROMPT) else content
@@ -99,23 +100,110 @@ def turns(path):
     except OSError:
         return
     with f:
-        for line in f:
-            if '"user"' not in line and '"assistant"' not in line:
-                continue
+        for who, text, _ in _turns(f):
+            yield who, text
+
+
+def _turns(lines):
+    """(who, text, timestamp) for each prompt and reply in a file's lines."""
+    for line in lines:
+        if '"user"' not in line and '"assistant"' not in line:
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if record.get("isSidechain") or record.get("isMeta") or record.get("isCompactSummary"):
+            continue
+        if record.get("type") == "user":
+            text, who = prompt_text(record.get("message")), "owner"
+        elif record.get("type") == "assistant":
+            text, who = reply_text(record.get("message")), "claude"
+        else:
+            continue
+        if text:
+            yield who, text, record.get("timestamp")
+
+
+def last_exchange(path, tail=600_000):
+    """(the owner's last prompt, Claude's last reply after it, when that was as an ISO time),
+    read from the end of the file (all of it if a long turn's tool calls fill the end); None
+    if it has no prompt."""
+    try:
+        with open(path, "rb") as f:
+            size = os.path.getsize(path)
+            f.seek(max(0, size - tail))
+            lines = f.read().decode("utf-8", errors="replace").splitlines()[size > tail:]
+    except OSError:
+        return None
+    heard = reply = at = None
+    for who, text, when in _turns(lines):
+        if who == "owner":
+            heard, reply, at = text, None, when
+        else:
+            reply, at = text, when or at
+    if heard is None and size > tail:
+        return last_exchange(path, size + 1)
+    return (heard, reply, at) if heard else None
+
+
+# What was said lately in every window, for Benji's other channels (voice, Discord...): one line
+# per turn, {"time", "computer", "session", "heard", "reply"}, written at the end of each turn
+# on hyde (and for another computer's window, when its copy arrives). benji's llm.py reads it.
+TURNS_LOG = os.path.join(CLAUDE_DIR, "benji-window-turns.jsonl")
+TURNS_KEEP = 300  # lines kept once it passes 1 MB
+
+
+def note_turn(path, owner=None, session_id=None):
+    """Log the latest exchange of the conversation at path to TURNS_LOG, unless it's already
+    there. Never raises: it's only a note."""
+    try:
+        found = last_exchange(path)
+        if not found or not found[1]:
+            return False
+        heard, reply, at = found
+        session_id = session_id or os.path.basename(path).removesuffix(".jsonl")
+        entry = {"time": at or time.strftime("%Y-%m-%dT%H:%M:%S"), "computer": owner or computer(),
+                 "session": session_id, "heard": heard[:600], "reply": reply[:1200]}
+        try:
+            with open(TURNS_LOG, "rb") as f:
+                size = os.path.getsize(TURNS_LOG)
+                f.seek(max(0, size - 20000))
+                recent = f.read().decode("utf-8", errors="replace").splitlines()[size > 20000:]
+        except OSError:
+            recent = []
+        for line in recent:
             try:
-                record = json.loads(line)
+                old = json.loads(line)
             except ValueError:
                 continue
-            if record.get("isSidechain") or record.get("isMeta") or record.get("isCompactSummary"):
-                continue
-            if record.get("type") == "user":
-                text = prompt_text(record.get("message"))
-                if text:
-                    yield "owner", text
-            elif record.get("type") == "assistant":
-                text = reply_text(record.get("message"))
-                if text:
-                    yield "claude", text
+            if old.get("session") == session_id and old.get("time") == entry["time"]:
+                return False
+        with open(TURNS_LOG, "a", encoding="utf-8") as f:
+            os.chmod(TURNS_LOG, 0o600)  # quotes the owner's work: owner only
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        if os.path.getsize(TURNS_LOG) > 1_000_000:
+            with open(TURNS_LOG, encoding="utf-8") as f:
+                keep = f.read().splitlines()[-TURNS_KEEP:]
+            with open(TURNS_LOG + ".tmp", "w", encoding="utf-8") as f:
+                f.write("\n".join(keep) + "\n")
+            os.replace(TURNS_LOG + ".tmp", TURNS_LOG)
+        return True
+    except Exception:  # noqa: BLE001 - a note must never break the window or a copy
+        return False
+
+
+def session_path(session_id):
+    """This computer's own file for a session id, or None."""
+    try:
+        projects = os.listdir(PROJECTS)
+    except OSError:
+        return None
+    for name in projects:
+        path = os.path.join(PROJECTS, name, session_id + ".jsonl")
+        if os.path.exists(path):
+            return path
+    return None
 
 
 def summarize(path, owner):
@@ -325,6 +413,7 @@ def receive(stream, out):
             continue
         out.write(json.dumps({"id": session_id, "size": offset + len(data)}) + "\n")
         out.flush()
+        note_turn(path, owner, session_id)
 
 
 def _ssh(host, command, data=b"", timeout=120):

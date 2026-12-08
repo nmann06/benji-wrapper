@@ -199,3 +199,36 @@ def test_window_tools(store, monkeypatch):
     assert not failed and app.pull_up == "abc"
     text, failed = asyncio.run(recall.call(app, "open_conversation", {"id": "nope"}))
     assert failed
+
+
+def test_a_finished_turn_is_noted_once_for_benji(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(archive, "TURNS_LOG", str(tmp_path / "turns.jsonl"))
+    path = write(str(tmp_path / "projects" / "p" / "abc.jsonl"),
+                 record("user", "first"), record("assistant", "one", timestamp="2026-12-07T01:00:00Z"),
+                 record("user", "<budget>half</budget>\n\nfix the alarm"),
+                 record("assistant", "Looking.", timestamp="2026-12-07T02:00:00Z"),
+                 record("assistant", "Fixed, sir.", timestamp="2026-12-07T02:01:00Z"))
+    assert archive.last_exchange(path) == ("fix the alarm", "Fixed, sir.", "2026-12-07T02:01:00Z")
+    assert archive.last_exchange(path, tail=60)[0] == "fix the alarm"  # read whole when the end has no prompt
+    assert archive.note_turn(path) and not archive.note_turn(path)
+    logged = [json.loads(line) for line in open(tmp_path / "turns.jsonl")]
+    assert [(t["session"], t["heard"], t["reply"]) for t in logged] == [("abc", "fix the alarm", "Fixed, sir.")]
+
+
+def test_what_was_said_to_benji_goes_with_the_next_prompt_once(tmp_path):
+    import time
+    from datetime import datetime
+    from benji_code import elsewhere
+    log = tmp_path / "exchanges.jsonl"
+    now = time.time()
+    rows = [("voice", "lights off", "Lights off, sir."), ("claude", "from a window", "x"),
+            ("discord", "what's due", "Lab 6, sir.")]
+    log.write_text("".join(json.dumps({"time": datetime.fromtimestamp(now - 60 + n).isoformat(),
+                                       "channel": ch, "heard": h, "reply": r}) + "\n"
+                           for n, (ch, h, r) in enumerate(rows)))
+    tracker = elsewhere.Tracker(str(log))
+    note = tracker.note()
+    assert "lights off" in note and "Lab 6" in note and "from a window" not in note
+    assert tracker.note() == ""  # told once
+    assert archive.prompt_text({"content": note + "\n\nhello"}) == "hello"
+    assert elsewhere.without(note + "\n\nhello") == "hello"

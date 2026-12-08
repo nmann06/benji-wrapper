@@ -44,6 +44,24 @@ saved with `/stop-at` (`~/.claude/benji-window.json`), so every window, and one 
 follows it; the footer shows it ("plan all till 7:40pm, then none"), and `/usage-plan` shows it
 in full or clears it (`/usage-plan off`). `benji_code/usageplan.py` does it.
 
+Long conversations stay quick: only the last 20 prompts and replies (and the tool calls and
+thoughts between them, at most 120 entries) are drawn; older ones are put away, as they were,
+and come back a batch at a time when you scroll to the top or click "▲ Show earlier"
+(`Transcript` in `benji_code/widgets.py`: `TRANSCRIPT_MESSAGES`, `TRANSCRIPT_KEEP`). A conversation
+opened again draws its last dozen entries first and the rest just after, so the latest part shows
+in about half a second even for a long one.
+
+The window and the rest of Benji (voice, Discord, @benji texts and emails) know what was said on
+each other. At the end of each turn on hyde the window logs its last prompt and reply to
+`~/.claude/benji-window-turns.jsonl` (`archive.note_turn`; a Windows window's turns are logged
+when its copy arrives), which Benji's conversations read. A window on hyde sends what was said to
+Benji since its last prompt along with the next one, in a `<benji-elsewhere>` note that the
+transcript and the archive leave out (`benji_code/elsewhere.py`). For anything older, the
+persona points the window's Claude at Benji's `search_history` tool.
+
+Ideas for a 2.0 beyond the terminal (a web window with artifacts you can reply in) are in
+[docs/wrapper-2.0-options.md](docs/wrapper-2.0-options.md).
+
 Benji was called Jarvis before, and the old names still work for now (`benji_code/names.py`):
 `jarvis` and `/jarvis settings`, `JARVIS_*` variables (read after `BENJI_*`), the window's
 saved state under `~/.claude/jarvis-*` (read when it's newer than the `benji-*` one), and

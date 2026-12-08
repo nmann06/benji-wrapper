@@ -34,7 +34,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.theme import Theme
 from textual.widgets import Markdown, Static
 
-from . import (__version__, attach, budget, colour, config_items, detach, extras, files, names, persona, presence, recall, runs, sessions, spoken, stats, stopat, theme, usageplan,
+from . import (__version__, attach, budget, colour, config_items, detach, elsewhere, extras, files, names, persona, presence, recall, runs, sessions, spoken, stats, stopat, theme, usageplan,
                tools, watchdog)
 from .engine import DETACHED, Engine, EngineError, claude_command, claude_path, clean_environment, reap, usage_limit
 from .benji_settings import BenjiSettingsPage, BenjiSettingsPanel
@@ -537,6 +537,7 @@ class BenjiApp(App):
         self.found = []      # the entries matching the ctrl+f search, oldest first
         self.found_index = -1
         self.pending_context = []  # ! output that goes along with the next prompt
+        self.elsewhere = elsewhere.Tracker()  # what was said to Benji by voice, Discord... meanwhile
         self.images = {}  # n -> the image block an [Image #n] in a prompt stands for
         self.history = []
         self.history_index = -1
@@ -1216,7 +1217,7 @@ class BenjiApp(App):
     async def show_saved_prompt(self, text, at=None):
         """A user record from a saved conversation: a prompt, a command, or ! output (at: its
         ISO timestamp)."""
-        text = budget.without_context(text).strip()
+        text = elsewhere.without(budget.without_context(text)).strip()
         if not text or text.startswith(("<system-reminder>", "<local-command-caveat>", "Caveat:")):
             return
         if update_notice(text) is not None:
@@ -2635,6 +2636,8 @@ class BenjiApp(App):
             self.pending_context = []
         if self.budget is not None:  # so Benji plans within it
             content = self.budget.context() + "\n\n" + content
+        if recall.hyde() is None and (said := self.elsewhere.note()):
+            content = said + "\n\n" + content
         content = attach.with_images(content, self.images)
         message_uuid = str(uuid.uuid4())
         if self.busy:
@@ -3070,6 +3073,7 @@ class BenjiApp(App):
             return
         self.syncing = True
         try:
+            await recall.note_turn(self.session_id)
             while True:
                 self.sync_again = False
                 try:

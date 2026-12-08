@@ -1446,7 +1446,9 @@ class SessionsPage(Screen):
             self.picker.redraw()
 
 
-TRANSCRIPT_KEEP = 120   # entries a transcript keeps mounted; it puts older ones away (Transcript.trim)
+TRANSCRIPT_MESSAGES = 20  # prompts and replies a transcript keeps mounted, with what's between them
+TRANSCRIPT_KEEP = 120   # and at most this many entries; it puts older ones away (Transcript.trim)
+TRANSCRIPT_FIRST = 12   # entries of a reopened conversation drawn first, the rest just after
 TRANSCRIPT_SLACK = 30   # how far past that it goes first, so they're put away 30 at a time, not one by one
 TRANSCRIPT_BATCH = 50   # entries a click on ▲ Show earlier brings back
 
@@ -1484,10 +1486,11 @@ class EarlierButton(Static):
 
 
 class Transcript(VerticalScroll):
-    """What was said and done, oldest first. Every mounted entry slows Textual down, so past
-    TRANSCRIPT_KEEP entries the oldest are unmounted and kept, as they were, in stash (a
-    conversation drawn again on resume puts them there without mounting them at all); the
-    button at the top makes them again, a batch at a time."""
+    """What was said and done, oldest first. Every mounted entry slows Textual down, so only the
+    last TRANSCRIPT_MESSAGES prompts and replies (and what's between them, at most
+    TRANSCRIPT_KEEP entries) stay mounted; older ones are unmounted and kept, as they were, in
+    stash (a conversation drawn again on resume puts them there without mounting them at all).
+    Scrolling to the top, or the button there, makes them again, a batch at a time."""
 
     DEFAULT_CSS = "Transcript { height: 1fr; padding: 0 1; scrollbar-size-vertical: 1; }"
 
@@ -1496,6 +1499,7 @@ class Transcript(VerticalScroll):
         self.stash = []        # the entries put away, oldest first
         self.button = None     # the EarlierButton, once there's something to show
         self.on_revive = None  # called with (old, new) for each entry made again, to repoint references
+        self._earlier_pending = False  # scrolled to the top: show_earlier is running
 
     def entries(self):
         return [w for w in self.children if isinstance(w, (Entry, DoneEntry))]
@@ -1518,6 +1522,18 @@ class Transcript(VerticalScroll):
         """Whether it's at the end (where taking entries off the top doesn't move what's on show)."""
         return not self.max_scroll_y or (self._anchored and not self._anchor_released) or \
             self.scroll_y >= self.max_scroll_y
+
+    @staticmethod
+    def keep_for(widgets):
+        """How many of widgets (oldest first) to keep mounted: those from the TRANSCRIPT_MESSAGES-th
+        last prompt or reply on, at most TRANSCRIPT_KEEP."""
+        seen = 0
+        for n in range(len(widgets) - 1, -1, -1):
+            if isinstance(widgets[n], (UserEntry, AssistantEntry)):
+                seen += 1
+                if seen == TRANSCRIPT_MESSAGES:
+                    return min(len(widgets) - n, TRANSCRIPT_KEEP)
+        return min(len(widgets), TRANSCRIPT_KEEP)
 
     def cut(self, widgets, keep):
         """How many of widgets (oldest first) to put away, to leave about keep: none from the first
@@ -1542,24 +1558,40 @@ class Transcript(VerticalScroll):
 
     async def add_entries(self, widgets):
         """Mount a conversation's entries together (one layout, not hundreds); the oldest, past
-        TRANSCRIPT_KEEP, go to the stash without being mounted."""
+        what keep_for keeps, go to the stash without being mounted. Into an empty transcript (a
+        conversation opened again) only the last TRANSCRIPT_FIRST go in at once, so it shows
+        straight away; the rest of what's kept follows right after the first paint."""
         widgets = list(widgets)
         mounted = self.entries()
         everything = mounted + widgets
-        n = self.cut(everything, TRANSCRIPT_KEEP) if len(everything) > TRANSCRIPT_KEEP + TRANSCRIPT_SLACK else 0
+        keep = self.keep_for(everything)
+        n = self.cut(everything, keep) if len(everything) > keep + TRANSCRIPT_SLACK else 0
         if n:
             await self.unmount_entries(mounted[:n])
             self.stash.extend(widgets[:max(0, n - len(mounted))])
             widgets = widgets[max(0, n - len(mounted)):]
+        later = 0
+        still = self.entries()  # a few, at most (a note such as "… earlier records not shown")
+        if len(still) < TRANSCRIPT_FIRST and len(widgets) > TRANSCRIPT_FIRST * 2:
+            first = self.cut(widgets, TRANSCRIPT_FIRST)
+            if first:
+                await self.unmount_entries(still)  # they're older: put away first, to keep the order
+                self.stash.extend(widgets[:first])
+                widgets = widgets[first:]
+                later = len(still) + first
+        if n or later:
             await self.show_button()
         await self.mount_all(widgets)
+        if later:
+            self.call_after_refresh(lambda: self.run_worker(self.show_earlier(later), group="earlier"))
 
     async def trim(self):
         """Put the oldest entries away once there are too many, unless you've scrolled up to read."""
         entries = self.entries()
-        if len(entries) <= TRANSCRIPT_KEEP + TRANSCRIPT_SLACK or not self.following():
+        keep = self.keep_for(entries)
+        if len(entries) <= keep + TRANSCRIPT_SLACK or not self.following():
             return
-        n = self.cut(entries, TRANSCRIPT_KEEP)
+        n = self.cut(entries, keep)
         if n:
             await self.unmount_entries(entries[:n])
             await self.show_button()
@@ -1618,6 +1650,22 @@ class Transcript(VerticalScroll):
         if keep_view and first is not None:
             self.call_after_refresh(self.keep_at, first, offset)
         return chunk
+
+    def on_mount(self):
+        self.watch(self, "scroll_y", self._scrolled, init=False)
+
+    def _scrolled(self, old, new):
+        """Scrolled up to the top with entries put away: bring the next batch back, as the
+        ▲ button does, keeping the view where it was."""
+        if new <= 0 < old and self.stash and not self._earlier_pending:
+            self._earlier_pending = True
+            self.run_worker(self._earlier_at_top(), group="earlier", exclusive=True)
+
+    async def _earlier_at_top(self):
+        try:
+            await self.show_earlier()
+        finally:
+            self._earlier_pending = False
 
     def keep_at(self, entry, offset):
         """Scroll so entry sits offset rows down from the top, where it was before."""

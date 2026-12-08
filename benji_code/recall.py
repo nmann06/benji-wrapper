@@ -132,6 +132,16 @@ async def call(app, name, args):
     return (f"\"{title}\" opens when this turn ends. End your turn now with one short line to the owner."), False
 
 
+async def note_turn(session_id):
+    """On hyde, log the turn just finished for Benji's other channels (archive.note_turn);
+    elsewhere it's noted when its copy reaches hyde."""
+    if hyde() is not None or not session_id:
+        return
+    path = archive.session_path(session_id)
+    if path:
+        await asyncio.to_thread(archive.note_turn, path)
+
+
 async def push():
     """Copy this computer's conversations to hyde (nothing on hyde itself): how many went."""
     host = hyde()

@@ -2322,7 +2322,9 @@ async def test_unattended_prompt_can_still_be_answered(home):
     app = make(home, prompt="edit the notes", unattended=True)
     async with app.run_test(size=SIZE) as pilot:
         await ready(pilot)
-        await until(pilot, lambda: app.dialog is not None)
+        # Unattended, the dialog is opened from a task of its own (ask_unattended), so it's there a
+        # moment before it's mounted and has the keyboard: a key pressed sooner goes nowhere.
+        await until(pilot, lambda: app.dialog is not None and app.dialog.has_focus)
         await pilot.press("1")
         await until(pilot, lambda: "Changed alpha to beta." in replies(app))
 
