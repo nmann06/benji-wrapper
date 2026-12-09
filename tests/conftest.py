@@ -39,3 +39,12 @@ def private_archive(monkeypatch, tmp_path):
     monkeypatch.setattr(archive, "SYNCED", str(tmp_path / "benji-synced"))
     monkeypatch.setattr(archive, "SENT", str(tmp_path / "benji-synced.json"))
     monkeypatch.setattr(recall, "hyde", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def private_elsewhere(monkeypatch, tmp_path):
+    """What was said to Benji by voice or Discord comes from the test's own (empty) log, not
+    hyde's real one, so prompts sent in tests carry no <benji-elsewhere> note."""
+    from benji_code import elsewhere
+    monkeypatch.setattr(elsewhere, "EXCHANGES", str(tmp_path / "exchanges.jsonl"))
+    monkeypatch.setattr(elsewhere.Tracker.__init__, "__defaults__", (str(tmp_path / "exchanges.jsonl"),))
