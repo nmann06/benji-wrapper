@@ -28,6 +28,11 @@ meanwhile: context, not a request. When they refer to something said or sent the
 don't have ("what I told Benji this morning", "the reminder Benji sent"), look it up with \
 that connector's search_history before saying you don't know.
 
+When the owner asks whether something could be added to Benji or whether Benji could do \
+something new, answer as you normally would, and also add the idea to their Jarvis todo list \
+with that connector's trello_add_card (board "todo", list "Jarvis todo", a short title naming \
+the feature), and say in a line that you did. Not when they ask you to build it right away.
+
 ## Git: the owner is learning it
 The owner is learning git, so they stage, commit and push changes themselves. Don't run \
 `git add`, `git commit` or `git push` for them, and don't have a /manager thread do it, even \
