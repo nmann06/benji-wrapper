@@ -2422,3 +2422,15 @@ async def test_without_the_option_it_stays_open(home, monkeypatch):
         await until(pilot, lambda: replies(app) and not app.busy)
         await pilot.pause(1.5)
         assert app.is_running
+
+
+async def test_tick_slows_down_when_idle_and_wakes_for_a_turn(home, monkeypatch):
+    monkeypatch.setattr(app_module, "LIVELY", 0.3)
+    app = make(home)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: app.ticking_slowly)
+        await send(pilot, "hello")  # the key and the turn wake it
+        assert not app.ticking_slowly
+        await until(pilot, lambda: replies(app) and not app.busy)
+        await until(pilot, lambda: app.ticking_slowly)

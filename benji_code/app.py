@@ -76,6 +76,9 @@ UNATTENDED_WAIT = 120
 # after CLOSE_GRACE seconds, or CLOSE_IDLE once you've taken over, so a finished job doesn't
 # keep a Claude Code running. `benji -r <id>` reopens the conversation.
 CLOSE_GRACE = 60
+TICK = 0.08       # seconds between ticks while anything is going on
+IDLE_TICK = 0.5   # and while nothing is
+LIVELY = 3.0      # seconds after a key, click or resize (or a turn starting) it keeps ticking fast
 WARM_SESSIONS_AFTER = 3  # seconds after opening: read the saved conversations for the list
 CLOSE_IDLE = 15 * 60
 
@@ -471,6 +474,9 @@ class BenjiApp(App):
     ]
 
     async def on_event(self, event):
+        if isinstance(event, (events.Key, events.MouseDown, events.MouseScrollUp, events.MouseScrollDown,
+                              events.Resize, events.Paste)):
+            self.wake()
         if isinstance(event, events.Key) and is_word_backspace(event):
             event = events.Key("ctrl+w", None)  # delete a word, in the prompt and in every Input
         if isinstance(event, events.Key) and not event.is_forwarded and self.window_key(event.key):
@@ -562,6 +568,8 @@ class BenjiApp(App):
         self.chord_until = 0.0     # ctrl+x was pressed; s before this sends now
         self.jumped = None   # the message of yours alt+up / alt+down last scrolled to
         self.page = None     # the page of conversations, while it's up (show_page)
+        self.tick_timer = self.idle_tick_timer = None  # on_mount's
+        self.ticking_slowly = False
         self.reply = None    # the highlighted text the next prompt replies to (ctrl+r)
         self.found = []      # the entries matching the ctrl+f search, oldest first
         self.found_index = -1
@@ -667,7 +675,11 @@ class BenjiApp(App):
             self._sync_available = True  # Textual's own switch, set as its DECRQM reply would
         self.permission_queue = asyncio.Queue()
         self.submissions = asyncio.Queue()
-        self.set_interval(0.08, self.tick)
+        # The tick animates and keeps the transcript at its end: 12.5 a second while anything
+        # is going on, twice a second while the window just sits there (a third of its idle CPU).
+        self.tick_timer = self.set_interval(TICK, self.tick)
+        self.idle_tick_timer = self.set_interval(IDLE_TICK, self.tick, pause=True)
+        self.lively_until = time.monotonic() + LIVELY  # fast till then, whatever else
         self.set_interval(USAGE_REFRESH, self.refresh_usage)
         self.set_interval(USAGE_NEAR_REFRESH, self.refresh_near_stop)
         self.set_interval(1, self.watch_budget)
@@ -2170,6 +2182,7 @@ class BenjiApp(App):
     # Turns ----------------------------------------------------------------------------------
 
     def begin_turn(self):
+        self.wake()
         self.set_finished(False)
         self.busy = True
         self.interrupting = False
@@ -2215,8 +2228,30 @@ class BenjiApp(App):
         while self.busy and self.interrupting and time.monotonic() < deadline:
             await asyncio.sleep(0.05)
 
+    def wake(self):
+        """Something's going on: tick fast again (straight away, not at the next slow tick)."""
+        self.lively_until = time.monotonic() + LIVELY
+        if self.ticking_slowly:
+            self.ticking_slowly = False
+            self.idle_tick_timer.pause()
+            self.tick_timer.resume()
+
+    def pace_tick(self):
+        """Tick slowly once nothing has happened for LIVELY seconds: no turn, spinner, threads,
+        dialog, page, flash or key."""
+        lively = (self.busy or self.spinner.display or self.manager_pane.display or self.dialog is not None
+                  or self.page is not None or self.footer.flash_text or self.engine_state != "running"
+                  or time.monotonic() < self.lively_until)
+        if lively and self.ticking_slowly:
+            self.wake()
+        elif not lively and not self.ticking_slowly:
+            self.ticking_slowly = True
+            self.tick_timer.pause()
+            self.idle_tick_timer.resume()
+
     def tick(self):
         self.watchdog.beat()
+        self.pace_tick()
         # Follow new output once there's more than a screenful (anchoring sooner would sit
         # the banner at the bottom); scrolling up lets go until you're back at the end. Once
         # it all fits again (a dialog that squeezed it has closed), let go, banner at the top.
