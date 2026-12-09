@@ -44,7 +44,7 @@ from .manager import (AUTO_MANAGER_CONTINUE, AUTO_MANAGER_PROMPT, AUTO_SERVER, A
 from .panels import McpPanel, Panel, SettingsPanel, strftime
 from .widgets import (AssistantEntry, Banner, Dialog, DoneEntry, Entry, Footer, NoticeEntry,
                       Picker, PromptBar, PromptInput, QueuedPanel, SearchBar, SideAnswer, Spinner,
-                      SessionsPage, SuggestionMenu, TaskPanel, ThinkingEntry, ToolEntry, Transcript, UserEntry, notice,
+                      SessionsPage, CoverPage, SuggestionMenu, TaskPanel, ThinkingEntry, ToolEntry, Transcript, UserEntry, notice,
                       quote_reply, repoint, shortcuts)
 
 CHORD_TIME = 2       # seconds after ctrl+x in which s sends now
@@ -718,8 +718,15 @@ class BenjiApp(App):
             path = sessions.find_session(self.cwd, resume)
             if path:
                 resume = os.path.basename(path)[:-6]
-                await self.show_history(path)
-                await self.reopen_manager(resume)
+                # BENJI covers the window while it's drawn, as the page of conversations does
+                # when switching: not its last entries at the top and then a jump to the end.
+                self.page = CoverPage()
+                await self.push_screen(self.page)
+                try:
+                    await self.show_history(path)
+                    await self.reopen_manager(resume)
+                finally:
+                    await self.close_page()
             else:
                 await self.note(f"No conversation {resume} found; starting a new one.", theme.ERROR)
                 resume = None

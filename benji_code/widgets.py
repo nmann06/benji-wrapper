@@ -1434,6 +1434,15 @@ class Picker(Dialog):
         self.pick()
 
 
+class CoverPage(Screen):
+    """BENJI on its own, over the window while it draws a conversation it's opening on."""
+
+    DEFAULT_CSS = "CoverPage { background: ansi_default; layout: vertical; }"
+
+    def compose(self):
+        yield Splash()
+
+
 class SessionsPage(Screen):
     """The conversations, on a page of their own: BENJI on top, the list (a Picker) below,
     as many rows as fit."""
@@ -1710,5 +1719,5 @@ class Transcript(VerticalScroll):
 
 __all__ = ["Banner", "Splash", "Entry", "UserEntry", "AssistantEntry", "ThinkingEntry", "ToolEntry",
            "NoticeEntry", "DoneEntry", "Spinner", "TaskPanel", "QueuedPanel", "UnqueueButton", "PromptBar", "SearchBar",
-           "PromptInput", "SuggestionMenu", "Footer", "Dialog", "Picker", "SessionsPage", "Transcript",
+           "PromptInput", "SuggestionMenu", "Footer", "Dialog", "Picker", "SessionsPage", "CoverPage", "Transcript",
            "EarlierButton", "notice", "shortcuts", "elapsed", "quote_reply", "split_reply", "repoint"]
