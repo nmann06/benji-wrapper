@@ -2434,3 +2434,15 @@ async def test_tick_slows_down_when_idle_and_wakes_for_a_turn(home, monkeypatch)
         assert not app.ticking_slowly
         await until(pilot, lambda: replies(app) and not app.busy)
         await until(pilot, lambda: app.ticking_slowly)
+
+
+async def test_math_in_a_saved_reply_shows_as_unicode(home):
+    reply = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "text", "text": r"The cutoff is $f_c = \frac{1}{2\pi RC}$."}]}}
+    save_session(home, home, "math1", "what's the cutoff?", extra=[reply])
+    app = make(home, resume="math1")
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        entry = entries(app, AssistantEntry)[-1]
+        assert entry.text == r"The cutoff is $f_c = \frac{1}{2\pi RC}$."  # copied as written
+        assert "f_c = 1/(2πRC)" in entry.markdown.source

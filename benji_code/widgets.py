@@ -19,7 +19,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Input, Markdown, Static, TextArea
 
-from . import runs, theme, tools
+from . import mathtext, runs, theme, tools
 
 # Textual parses Markdown on worker threads, and mdurl publishes its lookup tables before
 # filling them, so two replies with links parsed at once (a thread's history coming back)
@@ -247,11 +247,12 @@ class UserEntry(Entry):
 
 
 class AssistantEntry(Entry):
-    """Benji's words, as Markdown, streamed in as they arrive."""
+    """Benji's words, as Markdown, streamed in as they arrive. Math in them ($\\omega_0$) is shown
+    as Unicode (ω₀) once the reply is complete (mathtext.py); text keeps it as written."""
 
     def __init__(self, text="", at=None):
         self.text = text
-        self.markdown = Markdown(text, classes="reply")
+        self.markdown = Markdown(mathtext.render(text), classes="reply")
         self._stream = None
         super().__init__(theme.BULLET, "", self.markdown, at=at)
 
@@ -267,9 +268,12 @@ class AssistantEntry(Entry):
         if self._stream is not None:
             await self._stream.stop()
             self._stream = None
-        if text is not None and text != self.text:
+        changed = text is not None and text != self.text
+        if changed:
             self.text = text
-            await self.markdown.update(text)
+        shown = mathtext.render(self.text)
+        if changed or shown != self.text:
+            await self.markdown.update(shown)
 
     def plain(self):
         return f"● {self.text}"
