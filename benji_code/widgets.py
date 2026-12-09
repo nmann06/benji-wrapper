@@ -1532,6 +1532,7 @@ class Transcript(VerticalScroll):
         self.button = None     # the EarlierButton, once there's something to show
         self.on_revive = None  # called with (old, new) for each entry made again, to repoint references
         self._earlier_pending = False  # scrolled to the top: show_earlier is running
+        self.generation = 0    # goes up when the transcript is emptied (forget)
 
     def entries(self):
         return [w for w in self.children if isinstance(w, (Entry, DoneEntry))]
@@ -1678,7 +1679,11 @@ class Transcript(VerticalScroll):
         first = next((w for w in self.entries()), None)
         offset = first.virtual_region.y - self.scroll_y if first is not None else 0
         at_end = self.following()  # at the end (a conversation just opened): it stays there
+        generation = self.generation
         await self.mount_all(shown, after=self.button)
+        if generation != self.generation:  # emptied meanwhile (another conversation opened)
+            await self.remove_children([w for w in shown if w.parent is self])
+            return []
         self.button.show(len(self.stash))
         if keep_view and at_end:
             self.call_after_refresh(self.scroll_end, animate=False, immediate=True)
@@ -1716,7 +1721,11 @@ class Transcript(VerticalScroll):
         return entry
 
     def forget(self):
-        """After everything's been removed (clear_transcript): nothing put away any more."""
+        """Before everything's removed (clear_transcript): nothing put away any more, and
+        earlier entries on their way back (show_earlier) aren't wanted."""
+        self.generation += 1
+        self.workers.cancel_group(self, "earlier")
+        self._earlier_pending = False
         self.stash = []
         self.button = None
 

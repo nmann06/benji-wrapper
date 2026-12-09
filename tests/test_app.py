@@ -872,6 +872,38 @@ async def test_switching_happens_behind_the_page(home, monkeypatch):
         await until(pilot, lambda: app.transcript.scroll_y >= app.transcript.max_scroll_y > 0)  # at the end
 
 
+async def test_switching_while_earlier_entries_come_back(home, monkeypatch):
+    """Another conversation opened while the last one's earlier entries are still being brought
+    back: they're dropped (they used to crash the window or pile up, never freed)."""
+    save_session(home, home, "aaa1", "about Alpha", extra=[
+        {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": f"Alpha {n}."}]}} for n in range(40)])
+    save_session(home, home, "bbb2", "about Bravo", extra=[
+        {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "Bravo 1."}]}}])
+    app = make(home)
+    held, release = asyncio.Event(), asyncio.Event()
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        real_mount_all = app.transcript.mount_all
+
+        async def mount_all(widgets, *a, **kw):
+            result = await real_mount_all(widgets, *a, **kw)
+            if kw.get("after") is not None and not held.is_set():
+                held.set()  # the earlier entries are in; show_earlier hasn't finished
+                await release.wait()
+            return result
+        monkeypatch.setattr(app.transcript, "mount_all", mount_all)
+        await app.switch_session("aaa1")
+        await until(pilot, held.is_set)
+        await app.switch_session("bbb2")
+        release.set()
+        await pilot.pause(0.3)
+        await until(pilot, lambda: "Bravo 1." in replies(app))
+        assert not any(r.startswith("Alpha") for r in replies(app))
+        assert app.transcript.stash == [] and app.transcript.button is None
+
+
 async def test_the_banner_goes_back_to_the_top_after_a_dialog_squeezed_it(home):
     app = make(home)
     async with app.run_test(size=(110, 22)) as pilot:
