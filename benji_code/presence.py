@@ -6,7 +6,12 @@ every window says it's idle, and reopens each one on its conversation after the 
 window with no file, or one that hasn't been rewritten lately, counts as busy.
 
     {"pid": 1234, "busy": false, "session": "<session id>", "cwd": "/home/nate",
-     "tmux": "%0", "detached_tmux": null, "tmux_socket": null, "updated": 1730700000.0}
+     "tmux": "%0", "detached_tmux": null, "tmux_socket": null, "updated": 1730700000.0,
+     "title": "Fix the alarm", "waiting": false, "turn_started": null, "turn_ended": 1730699000.0,
+     "threads": 0, "local_task": null}
+
+Benji's window_status tool reads title, waiting, turn_started/turn_ended (wall-clock times),
+threads (/manager's) and local_task (BENJI_LOCAL_TASK, set for a local task's window).
 
 "tmux" is the pane in the owner's own tmux; a window benji-code started in its own tmux over ssh
 (detach.py, `tmux -L benji`) has "detached_tmux" (the session's name) instead, since its pane ids
@@ -38,11 +43,24 @@ def busy(app):
     return bool(manager and any(t.busy or t.dialog is not None for t in manager.threads))
 
 
+def waiting(app):
+    """Whether it's waiting for the owner: a question or permission prompt up (not the page of
+    conversations or a menu they opened themselves)."""
+    dialog = getattr(app, "dialog", None)
+    return dialog is not None and getattr(app, "page", None) is None and app.busy
+
+
 def write(app):
     found = detach.where()
     state = {"pid": os.getpid(), "busy": busy(app), "session": app.session_id, "cwd": app.cwd,
              "tmux": None if found else os.environ.get("TMUX_PANE"),
-             "detached_tmux": found and found[1], "tmux_socket": found and found[0], "updated": time.time()}
+             "detached_tmux": found and found[1], "tmux_socket": found and found[0], "updated": time.time(),
+             # for Benji's window_status ("how's the Benji window doing?")
+             "title": getattr(app, "tab_title", None), "waiting": waiting(app),
+             "turn_started": getattr(app, "turn_started_at", None) if app.busy else None,
+             "turn_ended": getattr(app, "turn_ended_at", None),
+             "threads": len(app.manager.threads) if app.manager else 0,
+             "local_task": os.environ.get("BENJI_LOCAL_TASK")}
     try:
         os.makedirs(DIR, exist_ok=True)
         tmp = path() + ".tmp"

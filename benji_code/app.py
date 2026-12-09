@@ -569,6 +569,7 @@ class BenjiApp(App):
         self.jumped = None   # the message of yours alt+up / alt+down last scrolled to
         self.page = None     # the page of conversations, while it's up (show_page)
         self.tick_timer = self.idle_tick_timer = None  # on_mount's
+        self.turn_started_at = self.turn_ended_at = None  # wall-clock times, for presence
         self.ticking_slowly = False
         self.reply = None    # the highlighted text the next prompt replies to (ctrl+r)
         self.found = []      # the entries matching the ctrl+f search, oldest first
@@ -2183,6 +2184,7 @@ class BenjiApp(App):
 
     def begin_turn(self):
         self.wake()
+        self.turn_started_at = time.time()  # for presence (Benji's window_status)
         self.set_finished(False)
         self.busy = True
         self.interrupting = False
@@ -2197,6 +2199,7 @@ class BenjiApp(App):
     def end_turn(self):
         if self.busy:
             self.set_finished(True)
+            self.turn_ended_at = time.time()
         self.busy = False
         self.interrupting = False
         self.turn_started = 0.0

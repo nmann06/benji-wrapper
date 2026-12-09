@@ -41,3 +41,19 @@ def test_write_and_clear():
     assert (state["pid"], state["busy"], state["session"], state["cwd"]) == (os.getpid(), False, "s1", "/home")
     presence.clear()
     assert not os.path.exists(presence.path())
+
+
+def test_what_benji_reads(monkeypatch):
+    monkeypatch.setenv("BENJI_LOCAL_TASK", "353 prelab")
+    presence.write(window(busy=True, tab_title="353 prelab", dialog=object(), page=None,
+                          turn_started_at=100.0, turn_ended_at=50.0))
+    with open(presence.path()) as f:
+        state = json.load(f)
+    presence.clear()
+    assert state["title"] == "353 prelab" and state["waiting"] and state["local_task"] == "353 prelab"
+    assert state["turn_started"] == 100.0 and state["turn_ended"] == 50.0 and state["threads"] == 0
+
+
+def test_the_page_of_conversations_isnt_waiting():
+    assert not presence.waiting(window(busy=True, dialog=object(), page=object()))
+    assert not presence.waiting(window(dialog=object(), page=None))  # idle: a menu you opened
