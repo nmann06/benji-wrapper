@@ -29,6 +29,23 @@ import mdurl
 mdurl.encode("")
 mdurl.decode("", mdurl.DECODE_DEFAULT_CHARS + "%")
 
+# Textual restyles a widget (and everything in it) whenever a class is added or removed, even
+# one that isn't mounted yet, though mounting styles it all again anyway. A conversation's
+# entries are built before they're mounted (and most are put away without ever being
+# mounted), so that was half the time it took to open one. A widget off the screen isn't
+# restyled now; it is when it's mounted.
+from textual.dom import DOMNode
+
+_update_node_styles = DOMNode.update_node_styles
+
+
+def _update_attached_styles(self, animate=True):
+    if self.is_attached:
+        _update_node_styles(self, animate)
+
+
+DOMNode.update_node_styles = _update_attached_styles
+
 
 def elapsed(seconds):
     seconds = int(seconds)
@@ -482,6 +499,8 @@ class ToolEntry(Entry):
             self.set_glyph(theme.BULLET, theme.ACCENT if on else theme.DIM)
 
     def redraw(self):
+        if not self.is_attached:
+            return  # on_mount draws it: one built for a conversation's history may never be mounted
         colour = {"running": theme.DIM, "done": None, "error": theme.ERROR,
                   "rejected": theme.ERROR, "interrupted": theme.ERROR}[self.state]
         self.set_glyph(theme.BULLET if colour else " ", colour or "")
@@ -1616,7 +1635,7 @@ class Transcript(VerticalScroll):
         """Bring back the latest count entries put away (more, not to split a run), above
         what's on show; keep_view keeps what you were looking at where it was. Returns the entries
         brought back, as they were in the stash."""
-        if not self.stash:
+        if not self.stash or self.button is None or not self.button.is_attached:
             return []
         count = count or TRANSCRIPT_BATCH
         start = max(0, len(self.stash) - count)
@@ -1645,9 +1664,12 @@ class Transcript(VerticalScroll):
             shown.append(new)
         first = next((w for w in self.entries()), None)
         offset = first.virtual_region.y - self.scroll_y if first is not None else 0
+        at_end = self.following()  # at the end (a conversation just opened): it stays there
         await self.mount_all(shown, after=self.button)
         self.button.show(len(self.stash))
-        if keep_view and first is not None:
+        if keep_view and at_end:
+            self.call_after_refresh(self.scroll_end, animate=False, immediate=True)
+        elif keep_view and first is not None:
             self.call_after_refresh(self.keep_at, first, offset)
         return chunk
 

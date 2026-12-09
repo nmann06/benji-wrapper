@@ -76,6 +76,7 @@ UNATTENDED_WAIT = 120
 # after CLOSE_GRACE seconds, or CLOSE_IDLE once you've taken over, so a finished job doesn't
 # keep a Claude Code running. `benji -r <id>` reopens the conversation.
 CLOSE_GRACE = 60
+WARM_SESSIONS_AFTER = 3  # seconds after opening: read the saved conversations for the list
 CLOSE_IDLE = 15 * 60
 
 # Headless Claude Code doesn't title conversations, so the window asks for one (for the tab
@@ -227,6 +228,20 @@ def git_branch(cwd):
     except (OSError, subprocess.SubprocessError):
         return ""
 
+
+
+def tmux_syncs():
+    """Whether this window is in a tmux that holds back a pane's redraws between DECSET 2026's
+    start and end (3.4 on), so each frame reaches the screen whole. tmux doesn't answer
+    Textual's question about it (DECRQM), so Textual never uses it by itself."""
+    if not os.environ.get("TMUX"):
+        return False
+    try:
+        out = subprocess.run(["tmux", "-V"], capture_output=True, text=True, timeout=2).stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
+    m = re.search(r"(\d+)\.(\d+)", out)
+    return bool(m) and (int(m[1]), int(m[2])) >= (3, 4)
 
 
 def erase_is_delete():
@@ -499,6 +514,7 @@ class BenjiApp(App):
         self.cwd = options.cwd
         self.engine = None
         self.stopping_engine = False
+        self.engines_stopping = set()  # stop_engine(wait=False)'s, still exiting
         self.info = {}
         self.commands = {}
         self.models = []
@@ -545,6 +561,7 @@ class BenjiApp(App):
         self.capabilities = set()  # what Claude Code says it can do, on system/init
         self.chord_until = 0.0     # ctrl+x was pressed; s before this sends now
         self.jumped = None   # the message of yours alt+up / alt+down last scrolled to
+        self.page = None     # the page of conversations, while it's up (show_page)
         self.reply = None    # the highlighted text the next prompt replies to (ctrl+r)
         self.found = []      # the entries matching the ctrl+f search, oldest first
         self.found_index = -1
@@ -646,6 +663,8 @@ class BenjiApp(App):
         self.branch = git_branch(self.cwd)
         self.banner.set_info(cwd=tools.short_path(self.cwd, None), branch=self.branch)
         self.history = sessions.read_history(self.cwd)
+        if not self.is_headless and self._driver is not None and not self._driver.is_inline and tmux_syncs():
+            self._sync_available = True  # Textual's own switch, set as its DECRQM reply would
         self.permission_queue = asyncio.Queue()
         self.submissions = asyncio.Queue()
         self.set_interval(0.08, self.tick)
@@ -668,6 +687,15 @@ class BenjiApp(App):
         if not self.is_headless:
             self.watchdog.start()
         self.run_worker(self.boot(), group="boot")
+        self.set_timer(WARM_SESSIONS_AFTER, lambda: self.run_worker(self.warm_sessions(), group="warm"))
+
+    async def warm_sessions(self):
+        """Read every saved conversation once, a little after the window opens, so the list
+        (left arrow) opens straight away: sessions.summarize then reads only what's new."""
+        try:
+            await asyncio.to_thread(sessions.list_all_sessions)
+        except Exception as e:  # only a head start: the list reads them itself anyway
+            self.log.warning(f"warming the conversation list: {e!r}")
 
     async def boot(self):
         resume = self.options.resume
@@ -874,12 +902,19 @@ class BenjiApp(App):
         if self.stop_at.to_settings() != before:
             self.watch_usage_plan()
 
-    async def stop_engine(self):
+    async def stop_engine(self, wait=True):
+        """Stop Claude Code. Without wait it's left to exit in the background (closing takes it
+        half a second), for switching to another conversation: what it says from now on is
+        ignored, as it's no longer self.engine."""
         engine, self.engine = self.engine, None
-        if engine is not None:
+        if engine is not None and wait:
             self.stopping_engine = True
             await engine.stop()
             self.stopping_engine = False
+        elif engine is not None:
+            task = asyncio.create_task(engine.stop())
+            self.engines_stopping.add(task)
+            task.add_done_callback(self.engines_stopping.discard)
         self.end_turn()
 
     async def refresh_settings(self):
@@ -3240,9 +3275,10 @@ class BenjiApp(App):
                 Text("  ".join(f"/{n}" for n in sorted(engine)), style=theme.DIM)]
         await self.add(NoticeEntry(tools.block(rows)))
 
-    async def pick_session(self, everywhere=False, new=False):
+    async def pick_session(self, everywhere=False, new=False, keep=False):
         """A conversation to resume: from this folder, or (everywhere) from any folder. With
-        new, typing starts a new one instead, returned as ("new", prompt); ctrl+f searches."""
+        new, typing starts a new one instead, returned as ("new", prompt); ctrl+f searches.
+        keep: once one is picked, the page stays up until close_page (see show_page)."""
         if everywhere:
             found = await asyncio.to_thread(sessions.list_all_sessions)
         else:
@@ -3270,21 +3306,39 @@ class BenjiApp(App):
         else:
             picker = Picker(title, items, open_on_right=True, marked=finished,
                             hint="Type to filter · ↑↓ to scroll · Enter or → to pick · Esc to cancel")
-        return await self.show_page(picker)
+        return await self.show_page(picker, keep=keep)
 
-    async def show_page(self, picker):
-        """A list of conversations, on a page of its own in place of this one."""
+    async def show_page(self, picker, keep=False):
+        """A list of conversations, on a page of its own in place of this one. With keep, the
+        page stays up once something is picked, covering the window while it switches to that
+        conversation (so the old one, a blank transcript and the new one drawn in parts never
+        show), until close_page takes it away."""
         self.menu.hide()
         self.dialog, self.dialog_request = picker, None
         page = SessionsPage(picker)
         await self.push_screen(page)
+        self.page = page
+        picked = None
         try:
-            return await picker.result
+            picked = await picker.result
+            return picked
         finally:
             self.dialog = None
-            if self.screen_stack and self.screen is page:  # not if the window is closing
-                await self.pop_screen()
-                self.prompt.focus()
+            if not (keep and picked):
+                await self.close_page()
+
+    async def close_page(self):
+        """Take the page of conversations away (if it's up), showing the window again, at the
+        end of what's in it."""
+        page, self.page = self.page, None
+        if page is None or not self.screen_stack or self.screen is not page:  # closing, or gone
+            return
+        following = self.transcript.max_scroll_y > 0 or self.transcript.is_anchored
+        with self.batch_update():
+            await self.pop_screen()
+            if following:
+                self.transcript.scroll_end(animate=False, immediate=True)
+        self.prompt.focus()
 
     def show_all_sessions(self):
         """Left arrow on an empty prompt: every saved conversation, from every folder."""
@@ -3294,17 +3348,21 @@ class BenjiApp(App):
         return True
 
     async def cmd_all_sessions(self):
-        picked = await self.pick_session(everywhere=True, new=True)
-        if isinstance(picked, tuple):
-            await self.new_session(picked[1])
-        elif picked:
-            await self.switch_session(picked)
+        picked = await self.pick_session(everywhere=True, new=True, keep=True)
+        try:
+            if isinstance(picked, tuple):
+                await self.new_session(picked[1])
+            elif picked:
+                await self.switch_session(picked)
+        finally:
+            await self.close_page()
 
     async def new_session(self, text):
         """A new conversation, in this folder, started with text."""
-        await self.stop_engine()
+        await self.stop_engine(wait=False)
         await self.close_manager()
         await self.clear_transcript()
+        await self.close_page()
         self.set_tab_title(None)
         self.history_index = -1
         if text in self.history:
@@ -3326,16 +3384,20 @@ class BenjiApp(App):
                         "/finished off undoes it.")
 
     async def cmd_resume(self, args):
-        session_id = args or await self.pick_session()
-        if session_id:
-            await self.switch_session(session_id)
+        session_id = args or await self.pick_session(keep=True)
+        try:
+            if session_id:
+                await self.switch_session(session_id)
+        finally:
+            await self.close_page()
 
     async def switch_session(self, session_id):
         path = sessions.find_session(self.cwd, session_id)
         if not path:
             await self.note(f"No conversation {session_id} found.", theme.ERROR)
             return
-        await self.stop_engine()
+        # Another conversation: the old Claude Code can finish exiting while this one is drawn.
+        await self.stop_engine(wait=os.path.basename(path)[:-6] == self.session_id)
         await self.close_manager()
         await self.clear_transcript()
         cwd = sessions.summarize(path)[4]
@@ -3345,6 +3407,7 @@ class BenjiApp(App):
         await self.show_history(path)
         await self.reopen_manager(os.path.basename(path)[:-6])
         self.set_tab_title(None)
+        await self.close_page()  # it's all there: show it (the page covered it till now)
         if await self.start_engine(resume=os.path.basename(path)[:-6]):
             self.name_conversation()
 
@@ -3440,6 +3503,8 @@ class BenjiApp(App):
         finally:
             batch, self.batch = self.batch, None
         await self.transcript.add_entries(batch)
+        if self.page is not None and self.transcript.entries():
+            self.transcript.anchor()  # it comes into view at the end (close_page)
         self.transcript.scroll_end(animate=False)
 
     async def cmd_model(self):
@@ -3965,6 +4030,8 @@ class BenjiApp(App):
         if self.manager is not None:
             await self.manager.close()
         await self.stop_engine()
+        if self.engines_stopping:
+            await asyncio.gather(*self.engines_stopping, return_exceptions=True)
         self.exit(self.session_id)
 
     async def on_unmount(self):
@@ -4002,10 +4069,10 @@ class BenjiApp(App):
         await self.add(NoticeEntry(notice(text, style), attached=False))
 
     async def clear_transcript(self):
-        for child in list(self.transcript.children):
-            if not isinstance(child, Banner):
-                await child.remove()
+        # Forget what's put away first: scrolling to the top as it empties would bring it back.
         self.transcript.forget()
+        # One removal for the lot: one at a time, a long conversation took half a second.
+        await self.transcript.remove_children([c for c in self.transcript.children if not isinstance(c, Banner)])
         self.tools.clear()
         self.runs.clear()
         self.agent_of.clear()

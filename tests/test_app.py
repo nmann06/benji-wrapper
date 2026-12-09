@@ -842,6 +842,36 @@ async def test_the_conversations_are_a_page_of_their_own(home):
         assert not isinstance(app.screen, SessionsPage) and app.transcript.region.height > 20
 
 
+async def test_switching_happens_behind_the_page(home, monkeypatch):
+    """The page of conversations stays up while the picked one is drawn, so the old one, a
+    blank transcript or one drawn in parts never show; the old Claude Code isn't waited for."""
+    replies_ = [{"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "text", "text": f"Reply {n}."}]}} for n in range(30)]
+    save_session(home, home, "old1", "plan the buck converter", extra=replies_)
+    app = make(home)
+    seen = {}
+    real_history = app.show_history
+
+    async def show_history(path):
+        seen["covered"] = isinstance(app.screen, SessionsPage)
+        seen["waited"] = app.stopping_engine
+        await real_history(path)
+    monkeypatch.setattr(app, "show_history", show_history)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await send(pilot, "hello")
+        await until(pilot, lambda: replies(app) and not app.busy)
+        old = app.engine
+        await pilot.press("left")
+        await until(pilot, lambda: app.dialog is not None)
+        await pilot.press("enter")
+        await until(pilot, lambda: not isinstance(app.screen, SessionsPage) and app.session_id == "old1")
+        assert seen == {"covered": True, "waited": False}
+        assert old is not app.engine
+        assert "Reply 29." in replies(app)
+        await until(pilot, lambda: app.transcript.scroll_y >= app.transcript.max_scroll_y > 0)  # at the end
+
+
 async def test_the_banner_goes_back_to_the_top_after_a_dialog_squeezed_it(home):
     app = make(home)
     async with app.run_test(size=(110, 22)) as pilot:
