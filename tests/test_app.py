@@ -2338,3 +2338,57 @@ async def test_typing_takes_over_an_unattended_window(home):
         assert not app.unattended
         await pilot.press("down", "enter")
         await until(pilot, lambda: "You chose Coffee." in replies(app))
+
+
+# --close-when-done (Benji's local tasks): the window closes itself once the job is done
+
+async def test_closes_when_the_job_is_done(home, monkeypatch):
+    monkeypatch.setattr(app_module, "CLOSE_GRACE", 0.5)
+    app = make(home, prompt="hello", unattended=True, close_when_done=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: replies(app) and any("closes in" in text_of(n.renderable) for n in entries(app, NoticeEntry)))
+        await until(pilot, lambda: not app.is_running)
+    assert app.return_value == app.session_id
+
+
+async def test_typing_keeps_it_open(home, monkeypatch):
+    monkeypatch.setattr(app_module, "CLOSE_GRACE", 0.5)
+    app = make(home, prompt="hello", unattended=True, close_when_done=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: replies(app) and not app.busy)
+        app.prompt.set_text("wait, one more")
+        await pilot.pause(1.5)
+        assert app.is_running and not app.closing
+
+
+async def test_taken_over_waits_longer(home, monkeypatch):
+    monkeypatch.setattr(app_module, "CLOSE_GRACE", 0.3)
+    app = make(home, unattended=True, close_when_done=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await send(pilot, "hello")  # you've taken over: CLOSE_IDLE, 15 minutes
+        await until(pilot, lambda: replies(app) and not app.busy)
+        await pilot.pause(1.5)
+        assert app.is_running and app.close_wait() == app_module.CLOSE_IDLE
+
+
+async def test_a_background_task_keeps_it_open(home, monkeypatch):
+    monkeypatch.setattr(app_module, "CLOSE_GRACE", 0.3)
+    app = make(home, prompt="start background server", unattended=True, close_when_done=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: replies(app) and not app.busy)
+        await pilot.pause(1.5)
+        assert app.is_running and list(app.background) == ["b1"]
+
+
+async def test_without_the_option_it_stays_open(home, monkeypatch):
+    monkeypatch.setattr(app_module, "CLOSE_GRACE", 0.3)
+    app = make(home, prompt="hello", unattended=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: replies(app) and not app.busy)
+        await pilot.pause(1.5)
+        assert app.is_running

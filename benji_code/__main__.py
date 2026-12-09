@@ -14,7 +14,7 @@ jarvis, the old name, still works the same.
 
 For a job run with nobody watching (Benji's local tasks):
     benji -p "..." --unattended --name "Local task: 353 prelab" --session-id <uuid> \
-          --append-system-prompt "..." --disallowed-tools AskUserQuestion
+          --append-system-prompt "..." --disallowed-tools AskUserQuestion --close-when-done
 """
 
 import argparse
@@ -56,6 +56,9 @@ def parse(argv):
     parser.add_argument("--unattended", action="store_true",
                         help="nobody is watching: questions are answered with \"go with your best guess\", and "
                              "permission prompts are refused if nobody answers them in time, until you type here")
+    parser.add_argument("--close-when-done", action="store_true",
+                        help="close the window once the job is finished and nothing is left running "
+                             "(after a minute; 15 once you've typed here)")
     parser.add_argument("--no-tmux", action="store_true",
                         help="over ssh, open without the tmux session /tmux detaches (benji-code takes it)")
     parser.add_argument("--log", metavar="FILE", help="write everything said with Claude Code to FILE, each line timed")
@@ -82,7 +85,7 @@ def main(argv=None):
                       log_path=args.log, colour=args.colour, system_prompt=args.system_prompt,
                       name=args.name, session_id=args.session_id,
                       disallowed_tools=(args.disallowed_tools or "").replace(",", " ").split(),
-                      unattended=args.unattended)
+                      unattended=args.unattended, close_when_done=args.close_when_done)
     tty = sys.stdout.isatty()
     old_title = console_title() if tty else None
     if old_title is not None:

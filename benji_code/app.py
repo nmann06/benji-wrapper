@@ -71,6 +71,12 @@ UNATTENDED_ANSWER = ("Nobody is watching this session to answer questions. Don't
 UNATTENDED_REFUSAL = ("Nobody was here to approve this in time (an unattended session). Find a way "
                       "that doesn't need it, or skip it and say so at the end.")
 UNATTENDED_WAIT = 120
+# --close-when-done (also Benji's local tasks): once the job is finished, with nothing left
+# working (no turn, background task, dialog or half-typed prompt), the window closes by itself
+# after CLOSE_GRACE seconds, or CLOSE_IDLE once you've taken over, so a finished job doesn't
+# keep a Claude Code running. `benji -r <id>` reopens the conversation.
+CLOSE_GRACE = 60
+CLOSE_IDLE = 15 * 60
 
 # Headless Claude Code doesn't title conversations, so the window asks for one (for the tab
 # and /resume) in a separate, unsaved `claude -p` on Haiku, with no tools.
@@ -165,6 +171,7 @@ class Options:
     session_id: str | None = None   # the new conversation's id
     disallowed_tools: list = field(default_factory=list)
     unattended: bool = False        # nobody watching: see UNATTENDED_ANSWER
+    close_when_done: bool = False   # close once the job is done: see CLOSE_GRACE
     extra: dict = field(default_factory=dict)
 
 
@@ -527,6 +534,11 @@ class BenjiApp(App):
         self.sync_error = None  # why the last copy didn't go
         self.renaming = False  # /rename ran: read the conversation's title again after it
         self.unattended = self.options.unattended  # until you type something here
+        self.close_when_done = self.options.close_when_done
+        self.done_turns = 0        # turns finished: --close-when-done waits for the first
+        self.idle_since = None     # since when nothing has been working (--close-when-done)
+        self.announce_close = False  # say when it will close, once the turn's idle time starts
+        self.closing = False
         self.first_start = True    # --session-id and --name are for the first conversation only
         self.pending_name = self.options.name  # given to the first conversation once it's saved
         self.painter = colour.Painter(colour.name_of(self.options.colour) or load_setting("colour", colour.DEFAULT))
@@ -640,6 +652,7 @@ class BenjiApp(App):
         self.set_interval(USAGE_REFRESH, self.refresh_usage)
         self.set_interval(USAGE_NEAR_REFRESH, self.refresh_near_stop)
         self.set_interval(1, self.watch_budget)
+        self.set_interval(1, self.watch_close)
         self.watch_usage_plan()
         self.set_interval(presence.EVERY, lambda: presence.write(self))  # for hyde's nightly restart
         presence.write(self)
@@ -1332,6 +1345,8 @@ class BenjiApp(App):
         else:
             self.show_queued()
             self.end_turn()
+            self.done_turns += 1
+            self.announce_close = self.close_when_done
             if self.auto_manager_reason is not None:
                 self.run_worker(self.enter_auto_manager(), group="auto-manager")
             elif self.pull_up is not None:
@@ -1555,6 +1570,34 @@ class BenjiApp(App):
         self.update_footer()
         self.run_worker(self.note(f"Task finished within its budget: used ~{budget.pct(spent.used)} of the 5-hour "
                                   f"window (the budget was {budget.pct(spent.limit)})."), group="budget")
+
+    def close_wait(self):
+        return CLOSE_GRACE if self.unattended else CLOSE_IDLE
+
+    def watch_close(self):
+        """Every second, with --close-when-done: close the window once the job has been done
+        and idle for close_wait() seconds."""
+        if not self.close_when_done or self.closing or not self.done_turns:
+            return
+        if (self.task_working() or self.background or self.agents or self.dialog is not None
+                or self.prompt.text.strip() or self.syncing or self.manager is not None):
+            self.idle_since = None
+            return
+        now = time.monotonic()
+        if self.idle_since is None:
+            self.idle_since = now
+            if self.announce_close:
+                self.announce_close = False
+                wait = self.close_wait()
+                when = f"{wait} seconds" if wait < 120 else f"{wait // 60} minutes"
+                again = f" Reopen it later with: benji -r {self.session_id}" if self.session_id else ""
+                self.run_worker(self.note(f"Done: this window closes in {when} if nothing else happens "
+                                          f"(type anything to keep it open).{again}"), group="close")
+            return
+        if now - self.idle_since >= self.close_wait():
+            self.closing = True
+            self.log.info("closing: the job is done")
+            self.run_worker(self.quit(), group="close")
 
     def observe(self, spent):
         """A budgeted task is over: once the plan's 5-hour % is read again, learn_rate sees how
