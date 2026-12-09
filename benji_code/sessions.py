@@ -13,6 +13,7 @@ Both were jarvis-manager and jarvis-finished.json before the rename to Benji, st
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import dataclass
 
@@ -65,39 +66,76 @@ def prompt_text(message):
     return content.strip()
 
 
+class _Summary:
+    """What summarize has read of a file so far: conversation files only grow, so the next
+    call reads on from where this one stopped."""
+    __slots__ = ("offset", "inode", "title", "ai_title", "first_prompt", "prompts", "branch",
+                 "continued", "cwd")
+
+    def __init__(self):
+        self.offset, self.inode = 0, None
+        self.title = self.ai_title = self.first_prompt = None
+        self.prompts, self.branch, self.continued, self.cwd = 0, "", False, ""
+
+    def read(self, f):
+        f.seek(self.offset)
+        while True:
+            raw = f.readline()
+            if not raw.endswith(b"\n"):
+                break  # nothing more, or a line still being written: read it next time
+            self.offset += len(raw)
+            self.line(raw.decode("utf-8", errors="replace"))
+
+    def line(self, line):
+        if '"type":"user"' in line or '"type": "user"' in line:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                return
+            if record.get("isSidechain") or record.get("isMeta") or record.get("isCompactSummary"):
+                return
+            text = prompt_text(record.get("message"))
+            if text:
+                self.prompts += 1
+                self.first_prompt = self.first_prompt or text
+            self.branch = record.get("gitBranch") or self.branch
+            self.cwd = self.cwd or record.get("cwd") or ""
+        elif "custom-title" in line or "ai-title" in line or "continued-in" in line:
+            try:
+                record = json.loads(line)
+            except ValueError:
+                return
+            kind = record.get("type")
+            if kind == "custom-title":
+                self.title = record.get("customTitle") or self.title
+            elif kind == "ai-title":
+                self.ai_title = record.get("aiTitle") or self.ai_title
+            elif kind == "continued-in":
+                self.continued = True
+
+    def result(self):
+        return ((self.title or self.ai_title or self.first_prompt or "(no prompt)"), self.prompts,
+                self.branch, self.continued, self.cwd)
+
+
+_summaries = {}  # path -> _Summary
+_summaries_lock = threading.Lock()  # the list is read from a thread (list_all_sessions)
+
+
 def summarize(path):
     """Title, prompt count, branch, whether it was continued elsewhere, and the folder it ran
-    in, of one saved conversation, reading only what's needed."""
-    title = ai_title = first_prompt = None
-    prompts, branch, continued, cwd = 0, "", False, ""
-    with open(path, errors="replace") as f:
-        for line in f:
-            if '"type":"user"' in line or '"type": "user"' in line:
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                if record.get("isSidechain") or record.get("isMeta") or record.get("isCompactSummary"):
-                    continue
-                text = prompt_text(record.get("message"))
-                if text:
-                    prompts += 1
-                    first_prompt = first_prompt or text
-                branch = record.get("gitBranch") or branch
-                cwd = cwd or record.get("cwd") or ""
-            elif "custom-title" in line or "ai-title" in line or "continued-in" in line:
-                try:
-                    record = json.loads(line)
-                except ValueError:
-                    continue
-                kind = record.get("type")
-                if kind == "custom-title":
-                    title = record.get("customTitle") or title
-                elif kind == "ai-title":
-                    ai_title = record.get("aiTitle") or ai_title
-                elif kind == "continued-in":
-                    continued = True
-    return (title or ai_title or first_prompt or "(no prompt)"), prompts, branch, continued, cwd
+    in, of one saved conversation, reading only what's needed: what's been added since the
+    last call, for a file read before (opening the list of conversations again is instant)."""
+    with _summaries_lock, open(path, "rb") as f:
+        st = os.fstat(f.fileno())
+        summary = _summaries.get(path)
+        if summary is None or summary.inode != st.st_ino or st.st_size < summary.offset:
+            summary = _Summary()  # new, replaced or cut short: from the start
+            summary.inode = st.st_ino
+        if st.st_size > summary.offset:
+            summary.read(f)
+        _summaries[path] = summary
+        return summary.result()
 
 
 def _jsonl(directory):
