@@ -15,7 +15,7 @@ from rich.console import Console
 from textual import events
 from textual.widget import Widget
 
-from benji_code import app as app_module, memtrim, sessions, theme
+from benji_code import app as app_module, memtrim, presence, sessions, theme
 from benji_code.app import BenjiApp, Options
 from benji_code.widgets import (AssistantEntry, NoticeEntry, Picker, PromptInput, SessionsPage, Splash, ThinkingEntry,
                                  ToolEntry, UnqueueButton, UserEntry, clock)
@@ -2459,6 +2459,8 @@ async def test_a_turn_ending_in_an_error_keeps_it_open(home, monkeypatch):
         await until(pilot, lambda: any("stays open" in text_of(n.renderable) for n in entries(app, NoticeEntry)))
         await pilot.pause(1.2)
         assert app.is_running and not app.closing
+        presence.write(app)  # Benji's local_task_status can tell
+        assert json.loads(open(presence.path()).read())["failed"] is True
         await send(pilot, "hello")  # carried on, and done this time: it closes (in 15 minutes, taken over)
         await until(pilot, lambda: any("closes in 15 minutes" in text_of(n.renderable)
                                        for n in entries(app, NoticeEntry)))

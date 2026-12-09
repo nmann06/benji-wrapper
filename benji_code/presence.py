@@ -60,6 +60,7 @@ def write(app):
              "turn_started": getattr(app, "turn_started_at", None) if app.busy else None,
              "turn_ended": getattr(app, "turn_ended_at", None),
              "threads": len(app.manager.threads) if app.manager else 0,
+             "failed": bool(getattr(app, "turn_failed", False)),  # its last turn ended in an error
              "local_task": os.environ.get("BENJI_LOCAL_TASK")}
     try:
         os.makedirs(DIR, exist_ok=True)
