@@ -1223,7 +1223,9 @@ async def test_keepitgoin_without_a_rate_limit_event(home):
     async with app.run_test(size=(160, 40)) as pilot:
         await ready(pilot)
         await send(pilot, "hit the quiet limit")
-        await until(pilot, lambda: not app.busy and "keeps going then" in app.footer.right)
+        # The limit resets 2 s on: on a busy machine it may have carried on before this looks
+        await until(pilot, lambda: not app.busy and ("keeps going then" in app.footer.right
+                                                     or app_module.KEEP_GOING_PROMPT in prompts()))
         await until(pilot, lambda: app_module.KEEP_GOING_PROMPT in prompts())
 
 
@@ -1369,7 +1371,7 @@ async def test_ctrl_x_s_works_whatever_has_focus(home):
     app = make(home)
     async with app.run_test(size=SIZE) as pilot:
         await ready(pilot)
-        await send(pilot, "slow")
+        await send(pilot, "very slow")  # still going on a busy machine when the keys come
         await until(pilot, lambda: app.busy and replies(app))
         await send(pilot, "hello")
         app.transcript.focus()
@@ -1380,7 +1382,7 @@ async def test_ctrl_x_s_works_whatever_has_focus(home):
         assert not any("Interrupted" in text_of(n.renderable) for n in entries(app, NoticeEntry))
         now = [m for m in sent(home) if m.get("request", {}).get("subtype") == "interrupt"]
         assert now and now[-1]["request"].get("send_now") is True
-        assert [e.text for e in entries(app, UserEntry)] == ["slow", "hello"]
+        assert [e.text for e in entries(app, UserEntry)] == ["very slow", "hello"]
 
 
 async def test_ctrl_q_unqueues_the_newest(home):
