@@ -558,6 +558,7 @@ class BenjiApp(App):
         self.unattended = self.options.unattended  # until you type something here
         self.close_when_done = self.options.close_when_done
         self.done_turns = 0        # turns finished: --close-when-done waits for the first
+        self.turn_failed = False   # the last one ended in an error: --close-when-done leaves it open
         self.idle_since = None     # since when nothing has been working (--close-when-done)
         self.announce_close = False  # say when it will close, once the turn's idle time starts
         self.closing = False
@@ -1378,6 +1379,7 @@ class BenjiApp(App):
     async def on_result(self, msg):
         took = time.monotonic() - self.turn_started if self.turn_started else 0
         self.session_id = msg.get("session_id") or self.session_id
+        self.turn_failed = bool(msg.get("is_error")) and not self.interrupting
         if self.interrupting:
             for entry in self.tools.values():
                 if entry.state == "running":
@@ -1634,6 +1636,13 @@ class BenjiApp(App):
         """Every second, with --close-when-done: close the window once the job has been done
         and idle for close_wait() seconds."""
         if not self.close_when_done or self.closing or not self.done_turns:
+            return
+        if self.turn_failed:  # it didn't get done: left open, to be seen (and carried on)
+            if self.announce_close:
+                self.announce_close = False
+                self.run_worker(self.note("This window stays open: the last turn ended in an error.",
+                                          theme.ERROR), group="close")
+            self.idle_since = None
             return
         if (self.task_working() or self.background or self.agents or self.dialog is not None
                 or self.prompt.text.strip() or self.syncing or self.manager is not None):

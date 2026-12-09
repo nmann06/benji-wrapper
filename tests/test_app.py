@@ -2451,6 +2451,20 @@ async def test_a_background_task_keeps_it_open(home, monkeypatch):
         assert app.is_running and list(app.background) == ["b1"]
 
 
+async def test_a_turn_ending_in_an_error_keeps_it_open(home, monkeypatch):
+    monkeypatch.setattr(app_module, "CLOSE_GRACE", 0.3)
+    app = make(home, prompt="end in an error", unattended=True, close_when_done=True)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        await until(pilot, lambda: any("stays open" in text_of(n.renderable) for n in entries(app, NoticeEntry)))
+        await pilot.pause(1.2)
+        assert app.is_running and not app.closing
+        await send(pilot, "hello")  # carried on, and done this time: it closes (in 15 minutes, taken over)
+        await until(pilot, lambda: any("closes in 15 minutes" in text_of(n.renderable)
+                                       for n in entries(app, NoticeEntry)))
+        assert not app.turn_failed
+
+
 async def test_without_the_option_it_stays_open(home, monkeypatch):
     monkeypatch.setattr(app_module, "CLOSE_GRACE", 0.3)
     app = make(home, prompt="hello", unattended=True)

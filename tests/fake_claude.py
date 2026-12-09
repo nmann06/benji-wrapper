@@ -331,6 +331,11 @@ def turn(prompt, message_uuid=None):
                           "content": [{"type": "text", "text": "You've hit your limit"}]}})
         result("You've hit your limit", is_error=True)
         return
+    elif "end in an error" in p:  # an API error ends the turn (overloaded, say)
+        stream_text(mid, 0, "Working on it.")
+        message_stop()
+        result("API Error: 529 Overloaded", is_error=True)
+        return
     elif "costly" in p:  # API call after API call, each 10k Haiku input tokens ($0.001), until interrupted
         for _ in range(100):
             if interrupted.is_set():
