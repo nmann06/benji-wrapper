@@ -15,7 +15,7 @@ from rich.console import Console
 from textual import events
 from textual.widget import Widget
 
-from benji_code import app as app_module, sessions, theme
+from benji_code import app as app_module, memtrim, sessions, theme
 from benji_code.app import BenjiApp, Options
 from benji_code.widgets import (AssistantEntry, NoticeEntry, Picker, PromptInput, SessionsPage, Splash, ThinkingEntry,
                                  ToolEntry, UnqueueButton, UserEntry, clock)
@@ -857,6 +857,8 @@ async def test_switching_happens_behind_the_page(home, monkeypatch):
         seen["waited"] = app.stopping_engine
         await real_history(path)
     monkeypatch.setattr(app, "show_history", show_history)
+    trimmed = []
+    monkeypatch.setattr(memtrim, "trim", lambda: trimmed.append(1))
     async with app.run_test(size=SIZE) as pilot:
         await ready(pilot)
         await send(pilot, "hello")
@@ -870,6 +872,7 @@ async def test_switching_happens_behind_the_page(home, monkeypatch):
         assert old is not app.engine
         assert "Reply 29." in replies(app)
         await until(pilot, lambda: app.transcript.scroll_y >= app.transcript.max_scroll_y > 0)  # at the end
+        await until(pilot, lambda: trimmed)  # the old conversation's memory went back to the system
 
 
 async def test_switching_while_earlier_entries_come_back(home, monkeypatch):

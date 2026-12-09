@@ -34,7 +34,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.theme import Theme
 from textual.widgets import Markdown, Static
 
-from . import (__version__, attach, budget, colour, config_items, detach, elsewhere, extras, files, names, persona, presence, recall, runs, sessions, spoken, stats, stopat, theme, usageplan,
+from . import (__version__, attach, budget, colour, config_items, detach, elsewhere, extras, files, memtrim, names, persona, presence, recall, runs, sessions, spoken, stats, stopat, theme, usageplan,
                tools, watchdog)
 from .engine import DETACHED, Engine, EngineError, claude_command, claude_path, clean_environment, reap, usage_limit
 from .benji_settings import BenjiSettingsPage, BenjiSettingsPanel
@@ -701,6 +701,7 @@ class BenjiApp(App):
             self.watchdog.start()
         self.run_worker(self.boot(), group="boot")
         self.set_timer(WARM_SESSIONS_AFTER, lambda: self.run_worker(self.warm_sessions(), group="warm"))
+        self.set_interval(memtrim.TRIM_EVERY, memtrim.trim)
 
     async def warm_sessions(self):
         """Read every saved conversation once, a little after the window opens, so the list
@@ -3455,6 +3456,7 @@ class BenjiApp(App):
         await self.close_page()  # it's all there: show it (the page covered it till now)
         if await self.start_engine(resume=os.path.basename(path)[:-6]):
             self.name_conversation()
+        self.call_after_refresh(memtrim.trim)  # the old conversation's memory, back to the system
 
     def change_dir(self, cwd):
         """Move the window to another folder: a conversation from there is being resumed."""
