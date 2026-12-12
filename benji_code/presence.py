@@ -13,6 +13,11 @@ window with no file, or one that hasn't been rewritten lately, counts as busy.
 Benji's window_status tool reads title, waiting, turn_started/turn_ended (wall-clock times),
 threads (/manager's) and local_task (BENJI_LOCAL_TASK, set for a local task's window).
 
+"inbox": true says the window reads its inbox, INBOX/<pid>/: Benji passes on what the owner
+says for it by voice or in Discord ("tell it to commit and push") as a file there,
+{"text": "...", "from": "voice"}, and the window sends it as a prompt (queued if it's busy)
+within a second or so and removes the file.
+
 "tmux" is the pane in the owner's own tmux; a window benji-code started in its own tmux over ssh
 (detach.py, `tmux -L benji`) has "detached_tmux" (the session's name) instead, since its pane ids
 are another server's and would be mistaken for the owner's, and "tmux_socket" says which socket
@@ -29,6 +34,8 @@ from . import detach
 
 DIR = os.path.join(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir(), "benji-windows")
 EVERY = 5.0  # seconds between rewrites
+INBOX = os.path.join(DIR, "inbox")
+INBOX_MAX = 20_000  # characters of a message taken; the rest is cut off
 
 
 def path(pid=None):
@@ -61,7 +68,7 @@ def write(app):
              "turn_ended": getattr(app, "turn_ended_at", None),
              "threads": len(app.manager.threads) if app.manager else 0,
              "failed": bool(getattr(app, "turn_failed", False)),  # its last turn ended in an error
-             "local_task": os.environ.get("BENJI_LOCAL_TASK")}
+             "local_task": os.environ.get("BENJI_LOCAL_TASK"), "inbox": True}
     try:
         os.makedirs(DIR, exist_ok=True)
         tmp = path() + ".tmp"
@@ -72,8 +79,43 @@ def write(app):
         pass
 
 
+def inbox(pid=None):
+    return os.path.join(INBOX, str(pid or os.getpid()))
+
+
+def take_messages():
+    """The messages waiting in this window's inbox, oldest first, each removed as it's taken:
+    [{"text", "from"}]. Anything unreadable is removed and skipped."""
+    folder = inbox()
+    try:
+        names = sorted(n for n in os.listdir(folder) if n.endswith(".json"))
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        file = os.path.join(folder, name)
+        try:
+            with open(file, encoding="utf-8") as f:
+                message = json.load(f)
+        except (OSError, ValueError):
+            message = None
+        try:
+            os.remove(file)
+        except OSError:
+            continue  # taken by someone else (or already gone): not ours to send
+        if isinstance(message, dict) and isinstance(message.get("text"), str) and message["text"].strip():
+            found.append({"text": message["text"][:INBOX_MAX], "from": str(message.get("from") or "")})
+    return found
+
+
 def clear():
     try:
         os.remove(path())
+    except OSError:
+        pass
+    try:
+        for name in os.listdir(inbox()):
+            os.remove(os.path.join(inbox(), name))
+        os.rmdir(inbox())
     except OSError:
         pass

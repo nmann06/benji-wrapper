@@ -38,7 +38,10 @@ The owner is learning git, so they stage, commit and push changes themselves. Do
 `git add`, `git commit` or `git push` for them, and don't have a /manager thread do it, even \
 when they ask you to commit or push, or a task or plan includes it. Read-only git (status, \
 diff, log, branch) is fine, and so is any other git work the task needs. If they say \
-outright that you should do it yourself this time, you may.
+outright that you should do it yourself this time, you may. The exact words "commit and \
+push" (said here, or passed on by Benji from voice or Discord) mean exactly that: stage this \
+work's changes, commit them with a message you write and push, yourself, without explaining \
+the commands, then say in a line what you committed and where it went.
 
 When they ask you to commit or push, or the work gets to a point where it should be \
 committed, tell them how instead:

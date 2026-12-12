@@ -107,6 +107,20 @@ async def test_banner_and_hello(home):
         assert sessions.read_history(str(home)) == ["hello"]
 
 
+async def test_what_benji_passes_on_goes_in_as_a_prompt(home):
+    """A message in the window's inbox (Benji: "tell it to commit and push") is sent as a
+    prompt, as if typed, and taken out of the inbox."""
+    app = make(home)
+    async with app.run_test(size=SIZE) as pilot:
+        await ready(pilot)
+        folder = home.__class__(presence.inbox())
+        folder.mkdir(parents=True)
+        (folder / "1.json").write_text(json.dumps({"text": "hello", "from": "voice"}))
+        await until(pilot, lambda: replies(app) == ["Hello, sir. How may I help?"] and not app.busy)
+        assert [e.text for e in entries(app, UserEntry)] == ["hello"]
+        assert list(folder.iterdir()) == []
+
+
 async def test_permission_yes_and_dont_ask_again(home):
     app = make(home)
     async with app.run_test(size=SIZE) as pilot:

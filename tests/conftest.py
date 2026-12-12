@@ -19,6 +19,7 @@ def private_presence(monkeypatch, tmp_path):
     hyde's nightly restart reads."""
     from benji_code import presence
     monkeypatch.setattr(presence, "DIR", str(tmp_path / "benji-windows"))
+    monkeypatch.setattr(presence, "INBOX", str(tmp_path / "benji-windows" / "inbox"))
 
 
 @pytest.fixture(autouse=True)

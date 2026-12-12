@@ -57,3 +57,31 @@ def test_what_benji_reads(monkeypatch):
 def test_the_page_of_conversations_isnt_waiting():
     assert not presence.waiting(window(busy=True, dialog=object(), page=object()))
     assert not presence.waiting(window(dialog=object(), page=None))  # idle: a menu you opened
+
+
+def test_inbox_messages_are_taken_once_oldest_first(tmp_path, monkeypatch):
+    monkeypatch.setattr(presence, "INBOX", str(tmp_path))
+    folder = tmp_path / str(os.getpid())
+    folder.mkdir()
+    (folder / "2.json").write_text(json.dumps({"text": "and then push", "from": "voice"}))
+    (folder / "1.json").write_text(json.dumps({"text": "commit", "from": "discord"}))
+    (folder / ".3.json.tmp").write_text("half written")
+    (folder / "4.json").write_text("not json")
+    (folder / "5.json").write_text(json.dumps({"text": "   "}))
+    assert presence.take_messages() == [{"text": "commit", "from": "discord"},
+                                        {"text": "and then push", "from": "voice"}]
+    assert sorted(p.name for p in folder.iterdir()) == [".3.json.tmp"]
+    assert presence.take_messages() == []
+
+
+def test_no_inbox_is_no_messages(tmp_path, monkeypatch):
+    monkeypatch.setattr(presence, "INBOX", str(tmp_path / "none"))
+    assert presence.take_messages() == []
+
+
+def test_the_record_says_it_reads_its_inbox(tmp_path, monkeypatch):
+    monkeypatch.setattr(presence, "DIR", str(tmp_path))
+    monkeypatch.setattr(presence, "path", lambda pid=None: str(tmp_path / "me.json"))
+    app = window(tab_title="t", dialog=None, page=None, manager=None)
+    presence.write(app)
+    assert json.loads((tmp_path / "me.json").read_text())["inbox"] is True

@@ -686,6 +686,7 @@ class BenjiApp(App):
         self.set_interval(USAGE_NEAR_REFRESH, self.refresh_near_stop)
         self.set_interval(1, self.watch_budget)
         self.set_interval(1, self.watch_close)
+        self.set_interval(1, self.watch_inbox)
         self.watch_usage_plan()
         self.set_interval(presence.EVERY, lambda: presence.write(self))  # for hyde's nightly restart
         presence.write(self)
@@ -1631,6 +1632,17 @@ class BenjiApp(App):
 
     def close_wait(self):
         return CLOSE_GRACE if self.unattended else CLOSE_IDLE
+
+    def watch_inbox(self):
+        """Every second: what the owner told Benji to pass on to this window (presence.py's
+        inbox) goes in as a prompt, queued if a turn is going."""
+        messages = presence.take_messages()
+        if messages:
+            self.run_worker(self.send_inbox(messages), group="inbox")
+
+    async def send_inbox(self, messages):
+        for message in messages:
+            await self.send_prompt(message["text"])
 
     def watch_close(self):
         """Every second, with --close-when-done: close the window once the job has been done
