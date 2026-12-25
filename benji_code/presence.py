@@ -57,6 +57,26 @@ def waiting(app):
     return dialog is not None and getattr(app, "page", None) is None and app.busy
 
 
+def thread_states(app):
+    """/manager's threads as they are now: [{"number", "title", "session", "status" (starting,
+    working, paused, done, error, stopped, or attention: waiting on a dialog), "activity",
+    "started", "ended" (wall-clock times of its turn), "resumes", "parent" (a number)}]."""
+    manager = getattr(app, "manager", None)
+    if not manager:
+        return []
+    lag = time.time() - time.monotonic()  # the threads keep monotonic times
+    found = []
+    for t in manager.threads:
+        try:
+            found.append({"number": t.number, "title": t.title, "session": t.session, "status": t.look,
+                          "activity": t.activity, "started": t.turn_started + lag,
+                          "ended": t.ended + lag if t.ended else None, "resumes": t.resumes,
+                          "parent": t.parent.number if t.parent is not None else None})
+        except Exception:
+            pass
+    return found
+
+
 def write(app):
     found = detach.where()
     state = {"pid": os.getpid(), "busy": busy(app), "session": app.session_id, "cwd": app.cwd,
@@ -67,6 +87,7 @@ def write(app):
              "turn_started": getattr(app, "turn_started_at", None) if app.busy else None,
              "turn_ended": getattr(app, "turn_ended_at", None),
              "threads": len(app.manager.threads) if app.manager else 0,
+             "thread_states": thread_states(app),  # for the Benji app's Tasks page (benji/hub/tasks.py)
              "failed": bool(getattr(app, "turn_failed", False)),  # its last turn ended in an error
              "local_task": os.environ.get("BENJI_LOCAL_TASK"), "inbox": True}
     try:
