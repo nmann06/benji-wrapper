@@ -14,17 +14,30 @@ there, which hands it what Benji wants opened, a JSON line each:
     {"id": "...", "kind": "app", "name": "Spotify"}
     {"id": "...", "kind": "vnc"}                  the Mac VM's screen, in TigerVNC
     {"id": "...", "kind": "battery"}              read this laptop's battery (opens nothing)
+    {"id": "...", "kind": "local_task", "request": "...", "name": "...", "session_id": "<uuid>",
+     "instructions": "...", "from": "window on hyde"}
+                                                  a local task: a Benji window of this laptop's
+                                                  own working alone, ONLY once the owner says yes
+                                                  in a dialog here (start_local_task)
+    {"id": "...", "kind": "app_update", "onedrive": "Benji/Benji-setup.exe", "name": "...",
+     "sha256": "...", "size": 123, "sync_wait": 600}
+                                                  reinstall the Benji app (benji-v2) from this
+                                                  laptop's synced copy of its installer, once
+                                                  that matches the sha256, and start it again
+                                                  (update_app)
     {"kind": "ping"}
 
 and gets back a line for each: {"id": "...", "ok": true} or {"id": "...", "ok": false,
-"error": "..."}; for battery also "battery": {"percent", "plugged", "secs_left"}. Being the one that connects (not a server here), it needs no open port, admin
+"error": "..."}; for battery also "battery": {"percent", "plugged", "secs_left"}; for
+app_update also "update": {"installed", "started", "was_running", "seconds", "waited"}. Being the one that connects (not a server here), it needs no open port, admin
 rights or firewall rule, only the ssh key `benji` already uses, and it comes back by itself
 after sleep or a network change.
 
 What it will open is limited, so that a web page or email telling Benji to "open" something
 can't do much: web pages only over http(s); files only from the laptop's own OneDrive or copied
 from hyde, never programs or scripts (OPENS_NOTHING); terminals only as ssh to hyde; apps only
-by their name in the Start menu, started as the Start menu would, with nothing passed to them.
+by their name in the Start menu, started as the Start menu would, with nothing passed to them;
+the only installer it runs is the Benji app's own, from OneDrive\\Benji, with the hash hyde gave.
 
     pythonw -I laptop_link.py --hyde nate@100.71.163.55     what the Startup shortcut runs
     python -I laptop_link.py --hyde ... --once                connect once, printing what happens
@@ -34,6 +47,7 @@ Linux too (xdg-open, a terminal emulator), where its tests run.
 """
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -185,6 +199,18 @@ def _hidden():
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 
 
+def terminal_prefix(title):
+    """The start of a command line that runs the rest in a new terminal window (not Windows)."""
+    for term in ("x-terminal-emulator", "gnome-terminal", "xfce4-terminal", "konsole", "xterm"):
+        if shutil.which(term):
+            if term == "gnome-terminal":
+                return [term, "--title", title, "--"]
+            if term == "xfce4-terminal":
+                return [term, "--title", title, "-x"]
+            return [term, "-T", title, "-e"]
+    raise Refused("no terminal here to open it in")
+
+
 def terminal_argv(hyde, command, title, ssh="ssh"):
     """The command line for a terminal running `command` on hyde over ssh."""
     remote = [ssh, "-t", "-o", "ConnectTimeout=10", hyde, command]
@@ -193,14 +219,7 @@ def terminal_argv(hyde, command, title, ssh="ssh"):
         # default terminal, as it is on Windows 11. Not wt.exe's own command line, which
         # re-splits its arguments (on ";", and its own way with quotes).
         return remote
-    for term in ("x-terminal-emulator", "gnome-terminal", "xfce4-terminal", "konsole", "xterm"):
-        if shutil.which(term):
-            if term == "gnome-terminal":
-                return [term, "--title", title, "--", *remote]
-            if term == "xfce4-terminal":
-                return [term, "--title", title, "-x", *remote]
-            return [term, "-T", title, "-e", *remote]
-    raise Refused("no terminal here to open it in")
+    return [*terminal_prefix(title), *remote]
 
 
 def open_terminal(hyde, request, ssh="ssh"):
@@ -413,6 +432,281 @@ def battery():
     return info
 
 
+# Local tasks ------------------------------------------------------------------------------
+# A Benji window (on hyde or another of the owner's computers) can ask for a local task here: a
+# Benji window of this computer's own, sent the job, working by itself in Claude Code's auto
+# mode. Nothing starts without the owner's yes in a dialog on this screen; no answer within
+# PERMISSION_SECONDS is a no. The window's options are fixed here: from the request only the job,
+# the task's name, its session id and the standing instructions are used, each passed as one
+# --option=value, so nothing in them can become an option of its own.
+
+PERMISSION_SECONDS = 120
+MAX_TEXT = 20000
+UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+WINDOW_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # launch.py's folder
+
+
+def ask_permission(text, title, seconds=PERMISSION_SECONDS):
+    """Ask the owner on this screen: True only for a yes within `seconds`. Windows: a message
+    box on top of everything, No the default button; elsewhere zenity. Refused if there's no way
+    to ask here."""
+    if WINDOWS:
+        import ctypes
+        flags = 0x4 | 0x20 | 0x100 | 0x1000 | 0x10000 | 0x40000  # YESNO, QUESTION, DEFBUTTON2, SYSTEMMODAL, SETFOREGROUND, TOPMOST
+        user32 = ctypes.windll.user32
+        box = getattr(user32, "MessageBoxTimeoutW", None)
+        if box is not None:
+            answer = box(None, text, title, flags, 0, int(seconds * 1000))
+        else:
+            answer = user32.MessageBoxW(None, text, title, flags)
+        return answer == 6  # IDYES; IDNO is 7, a timeout 32000
+    if shutil.which("zenity") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        try:
+            done = subprocess.run(["zenity", "--question", "--title", title, "--text", text,
+                                   "--no-markup", "--default-cancel", "--timeout", str(int(seconds)),
+                                   "--ok-label", "Allow", "--cancel-label", "Don't allow"],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=seconds + 15)
+        except subprocess.TimeoutExpired:
+            return False
+        return done.returncode == 0
+    raise Refused("there's no way to ask the owner on this computer's screen, so it wasn't started")
+
+
+def _one_line(text, limit):
+    return " ".join(str(text or "").split())[:limit]
+
+
+def task_window_argv(job, name, session_id, instructions, python=None):
+    """The Benji window here, sent the job, working alone like a local task on hyde."""
+    if python is None:
+        python = sys.executable
+        if WINDOWS and os.path.basename(python).lower() == "pythonw.exe":  # the link's own, no console
+            python = os.path.join(os.path.dirname(python), "python.exe")
+    argv = [python, "-X", "utf8", "-I", os.path.join(WINDOW_DIR, "launch.py"),
+            f"--prompt={job}", f"--name=Local task: {name}", f"--session-id={session_id}",
+            "--mode=auto", "--unattended", "--close-when-done", "--disallowed-tools=AskUserQuestion"]
+    if instructions:
+        argv.append(f"--append-system-prompt={instructions}")
+    return argv
+
+
+def _task_env(hyde, name):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+    env.update({"COLORTERM": "truecolor", "BENJI_HYDE": hyde, "JARVIS_HYDE": hyde,
+                "BENJI_LOCAL_TASK": name})
+    return env
+
+
+def _open_task_window(hyde, argv, name, session_id):
+    env = _task_env(hyde, name)
+    if WINDOWS:  # a console of its own: Windows Terminal when it's the default terminal
+        subprocess.Popen(argv, env=env, cwd=HOME, creationflags=subprocess.CREATE_NEW_CONSOLE)
+        return
+    # Elsewhere a script for the terminal to run, not argv itself: GTK terminals take options
+    # such as --name out of their command line wherever they are.
+    os.makedirs(STATE, exist_ok=True)
+    script = os.path.join(STATE, f"local-task-{session_id}.sh")
+    with open(script, "w") as f:
+        f.write("#!/bin/sh\nexec " + shlex.join(argv) + "\n")
+    os.chmod(script, 0o700)
+    subprocess.Popen([*terminal_prefix(f"Local task: {name}"), "/bin/sh", script], env=env,
+                     cwd=HOME, stdin=subprocess.DEVNULL, start_new_session=True)
+
+
+def start_local_task(hyde, request, asker=None, opener=None):
+    """Check the request, ask the owner here, and open the task's window on a yes; its name.
+    Refused (and nothing started) for anything else."""
+    job = str(request.get("request") or "").strip()
+    if not job or len(job) > MAX_TEXT:
+        raise Refused("no job given" if not job else "the job is too long")
+    name = _one_line(request.get("name"), 60) or "task"
+    session_id = str(request.get("session_id") or "")
+    if not UUID.fullmatch(session_id):
+        raise Refused("bad session id")
+    instructions = str(request.get("instructions") or "")[:MAX_TEXT]
+    asker_name = _one_line(request.get("from"), 80) or "Benji"
+    shown = job if len(job) <= 700 else job[:700] + "…"
+    text = (f"A Benji {asker_name} wants to start a local task on this laptop:\n\n"
+            f"{name}\n\n{shown}\n\n"
+            "It would run by itself in a new Benji window (Claude Code in auto mode, able to "
+            "change files and run commands here). Allow it?")
+    if not (asker or ask_permission)(text, "Benji: allow a local task here?"):
+        raise Refused("the owner didn't allow it on the laptop (said no, or didn't answer within "
+                      f"{PERMISSION_SECONDS // 60} minutes)")
+    (opener or _open_task_window)(hyde, task_window_argv(job, name, session_id, instructions), name,
+                                   session_id)
+    return name
+
+
+# Updating the Benji app -------------------------------------------------------------------
+# hyde builds the Windows app (~/benji-v2) into an installer in OneDrive\Benji and asks for an
+# app_update (~/bin/benji-app-laptop there). This end waits until its own synced copy of the
+# installer is byte for byte the one hyde has (OneDrive can take a while), copies it out of
+# OneDrive, closes the running app, runs the installer silently (Tauri's NSIS installer, per user:
+# no admin rights, no UAC prompt) and starts the app again. Nothing else is installed, run or
+# removed: only an installer named like Benji-setup.exe straight inside OneDrive\Benji, only with
+# the sha256 hyde gave for it, and only the app's own process is closed.
+
+APP_FOLDER = "Benji"                         # in OneDrive
+APP_SETUP = re.compile(r"(?i)benji[\w.-]*setup\.exe")
+APP_EXE = "benji-app.exe"                    # the app's main binary (mainBinaryName)
+APP_UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Benji"
+# Where a first install goes. Not the installer's own default, %LOCALAPPDATA%\Benji: that's the
+# Benji window's folder (benji --update), so the app would land among its files.
+APP_DIR = os.path.join(LOCAL, "Programs", "Benji")
+UPDATES = os.path.join(STATE, "app-update")  # the installer, copied out of OneDrive to run
+SHA256 = re.compile(r"[0-9a-f]{64}")
+MAX_SYNC_WAIT = 1800
+INSTALL_TIMEOUT = 600
+_updating = threading.Lock()
+
+
+def _sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_update_request(request):
+    """(relative path in OneDrive, sha256, seconds to wait for OneDrive) from an app_update
+    request; Refused unless it names a Benji installer straight inside OneDrive\\Benji."""
+    parts = [p for p in str(request.get("onedrive") or "").replace("\\", "/").split("/") if p]
+    if len(parts) != 2 or parts[0].lower() != APP_FOLDER.lower() or not APP_SETUP.fullmatch(parts[1]):
+        raise Refused("app updates only run the Benji installer in OneDrive\\Benji")
+    sha256 = str(request.get("sha256") or "").lower()
+    if not SHA256.fullmatch(sha256):
+        raise Refused("no sha256 for the installer")
+    wait = request.get("sync_wait")
+    wait = min(max(float(wait), 0), MAX_SYNC_WAIT) if isinstance(wait, (int, float)) \
+        and not isinstance(wait, bool) else 600
+    return "/".join(parts), sha256, wait
+
+
+def synced_setup(relative, sha256, wait, sleep=time.sleep, clock=time.monotonic):
+    """This laptop's copy of the installer, once OneDrive has brought the one hyde has (same
+    sha256). Reading it also downloads it if it's online-only. Refused after `wait` seconds."""
+    deadline = clock() + wait
+    while True:
+        path = in_onedrive(relative)
+        if path:
+            try:
+                if _sha256(path) == sha256:
+                    return path
+            except OSError:
+                pass  # OneDrive is still writing it
+        if clock() >= deadline:
+            raise Refused(f"OneDrive hadn't brought the new installer to the laptop after "
+                          f"{wait / 60:.0f} min ({'an older one is there' if path else 'none there'})")
+        sleep(5)
+
+
+def installed_app_dir():
+    """The folder the app is installed in, from its uninstall entry; None if it isn't."""
+    if not WINDOWS:
+        return None
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APP_UNINSTALL_KEY) as key:
+            value, _ = winreg.QueryValueEx(key, "InstallLocation")
+    except OSError:
+        return None
+    return str(value).strip().strip('"') or None
+
+
+def app_running():
+    if not WINDOWS:
+        return False
+    done = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {APP_EXE}", "/FO", "CSV", "/NH"],
+                          capture_output=True, text=True, timeout=30, **_hidden())
+    return f'"{APP_EXE}"' in done.stdout.lower()
+
+
+def close_app(wait=10):
+    """End the running app (a plain close only hides it in the tray); whether it was running."""
+    if not app_running():
+        return False
+    subprocess.run(["taskkill", "/F", "/IM", APP_EXE], capture_output=True, timeout=30, **_hidden())
+    deadline = time.monotonic() + wait
+    while app_running():
+        if time.monotonic() > deadline:
+            raise Refused("couldn't close the running Benji app")
+        time.sleep(0.5)
+    return True
+
+
+def run_installer(setup, folder=None):
+    """Tauri's NSIS installer, silent (/S): per user, so no UAC prompt. /D= (a first install's
+    folder) has to come last and unquoted, so the command line is put together by hand."""
+    command = f'"{setup}" /S' + (f" /D={folder}" if folder else "")
+    done = subprocess.run(command if WINDOWS else shlex.split(command), capture_output=True,
+                          timeout=INSTALL_TIMEOUT, **_hidden())
+    if done.returncode:
+        said = (done.stdout or b"").decode(errors="replace").strip()[-200:]
+        raise Refused(f"the installer failed (exit code {done.returncode})" + (f": {said}" if said else ""))
+
+
+def start_app(folder):
+    exe = os.path.join(folder, APP_EXE)
+    if not os.path.isfile(exe):
+        raise Refused(f"the app isn't in {folder} after installing")
+    _start(exe)  # as a double-click would: its window shows
+
+
+APP_OPS = {"synced": synced_setup, "installed_dir": installed_app_dir, "close": close_app,
+           "install": run_installer, "start": start_app, "running": app_running,
+           "settle": lambda: time.sleep(4)}
+
+
+def update_app(request, ops=None, updates=None):
+    """Reinstall the Benji app from OneDrive\\Benji and start it again: {"installed": its folder,
+    "started", "was_running", "seconds": all of it, "waited": for OneDrive}. Refused if it can't
+    (then the app that was running is started again, if it can be)."""
+    if ops is None and not WINDOWS:
+        raise Refused("the Benji app is only updated this way on Windows")
+    ops = {**APP_OPS, **(ops or {})}
+    relative, sha256, wait = check_update_request(request)
+    if not _updating.acquire(blocking=False):
+        raise Refused("an app update is already going on here")
+    try:
+        began = time.monotonic()
+        synced = ops["synced"](relative, sha256, wait)
+        waited = time.monotonic() - began
+        folder = updates or UPDATES
+        os.makedirs(folder, exist_ok=True)
+        setup = os.path.join(folder, safe_name(os.path.basename(relative)))
+        shutil.copyfile(synced, setup + ".part")  # out of OneDrive, so it can't change mid-run
+        if _sha256(setup + ".part") != sha256:
+            os.remove(setup + ".part")
+            raise Refused("the installer changed while it was being copied")
+        os.replace(setup + ".part", setup)
+        before = ops["installed_dir"]()
+        was_running = ops["close"]()
+        try:
+            ops["install"](setup, None if before else APP_DIR)
+        except Exception:
+            if was_running and before:
+                try:
+                    ops["start"](before)
+                except Exception:  # noqa: the install's failure is the one to report
+                    pass
+            raise
+        installed = ops["installed_dir"]() or before or APP_DIR
+        ops["start"](installed)
+        ops["settle"]()
+        update = {"installed": installed, "started": bool(ops["running"]()),
+                  "was_running": was_running, "seconds": round(time.monotonic() - began, 1),
+                  "waited": round(waited, 1)}
+        log.info("updated the Benji app: %s", update)
+        return update
+    finally:
+        _updating.release()
+
+
+SLOW = {"local_task", "app_update"}  # each in a thread of its own: they take a while
+
+
 def handle(hyde, request, ssh="ssh"):
     """Carry out one request; the reply line for it."""
     kind = request.get("kind")
@@ -436,6 +730,11 @@ def handle(hyde, request, ssh="ssh"):
         elif kind == "vnc":
             open_vnc(hyde, ssh)
             request = {**request, "name": "the Mac's screen"}
+        elif kind == "local_task":
+            request = {**request, "name": "local task " + start_local_task(hyde, request),
+                       "request": None}
+        elif kind == "app_update":
+            return {"id": request.get("id"), "ok": True, "update": update_app(request)}
         else:
             raise Refused(f"don't know how to open a {kind!r}")
     except Refused as e:
@@ -475,6 +774,16 @@ def session(hyde, ssh="ssh", remote=REMOTE, silent_for=SILENT_FOR):
     lines = queue.Queue()
     threading.Thread(target=_reader, args=(proc.stdout, lines), daemon=True).start()
     heard = False
+    writing = threading.Lock()
+
+    def reply_with(reply):
+        try:
+            with writing:
+                proc.stdin.write((json.dumps(reply) + "\n").encode())
+                proc.stdin.flush()
+        except (OSError, ValueError):
+            pass  # the link went meanwhile: hyde gives up waiting by itself
+
     try:
         while True:
             try:
@@ -495,9 +804,13 @@ def session(hyde, ssh="ssh", remote=REMOTE, silent_for=SILENT_FOR):
                 continue
             if not isinstance(request, dict) or request.get("kind") == "ping":
                 continue
-            reply = handle(hyde, request, ssh)
-            proc.stdin.write((json.dumps(reply) + "\n").encode())
-            proc.stdin.flush()
+            if request.get("kind") in SLOW:  # the link keeps going while the owner decides
+                threading.Thread(target=lambda r=request: reply_with(handle(hyde, r, ssh)),
+                                 daemon=True).start()
+                continue
+            with writing:
+                proc.stdin.write((json.dumps(handle(hyde, request, ssh)) + "\n").encode())
+                proc.stdin.flush()
     except OSError as e:
         log.warning("the link broke: %s", e)
         return heard
