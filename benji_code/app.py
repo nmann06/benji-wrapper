@@ -34,7 +34,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.theme import Theme
 from textual.widgets import Markdown, Static
 
-from . import (__version__, attach, budget, colour, config_items, detach, elsewhere, extras, files, memtrim, names, persona, presence, recall, runs, sessions, spoken, stats, stopat, theme, usageplan,
+from . import (__version__, attach, budget, colour, config_items, detach, elsewhere, extras, files, memtrim, names, persona, presence, recall, runs, sessions, spoken, stats, stopat, stopat_sync, theme, usageplan,
                tools, watchdog)
 from .engine import DETACHED, Engine, EngineError, claude_command, claude_path, clean_environment, reap, usage_limit
 from .benji_settings import BenjiSettingsPage, BenjiSettingsPanel
@@ -688,6 +688,8 @@ class BenjiApp(App):
         self.set_interval(1, self.watch_close)
         self.set_interval(1, self.watch_inbox)
         self.watch_usage_plan()
+        self.set_interval(stopat_sync.EVERY, self.sync_stop_at)  # hyde's /stopat, on other computers
+        self.sync_stop_at()
         self.set_interval(presence.EVERY, lambda: presence.write(self))  # for hyde's nightly restart
         presence.write(self)
         if detach.session():
@@ -910,13 +912,33 @@ class BenjiApp(App):
         self.stop_at.waived.pop("five_hour", None)
         self.usage_mark = self.usage_read_at = None
 
-    def save_stop_at(self, change):
-        """Make one change to /stop-at as saved now, so what another window saved stays."""
+    def save_stop_at(self, change, share=False):
+        """Make one change to /stop-at as saved now, so what another window saved stays. share: one
+        you made (not an expiry), which on another computer goes to hyde for every Benji."""
         saved = stopat.StopAt(load_setting("stop_at", None))
         change(saved)
         save_setting("stop_at", saved.to_settings())
         self.stop_at.follow(saved)
         self.watch_usage_plan()
+        if share:
+            self.sync_stop_at(push=True)
+
+    def sync_stop_at(self, push=False):
+        """/stopat is hyde's on every computer (stopat_sync.py): on another one, take hyde's value,
+        or (push) send it this window's change. Nothing to do on hyde."""
+        if not stopat_sync.remote():
+            return
+
+        async def run():
+            try:
+                changed = await asyncio.to_thread(stopat_sync.sync, None, SETTINGS, push)
+            except (OSError, ValueError) as e:
+                self.log.info(f"/stopat sync with hyde: {e}")  # tried again in stopat_sync.EVERY
+                return
+            if changed:
+                self.follow_stop_at()
+                self.update_footer()
+        self.run_worker(run(), group="stopat-sync")
 
     def follow_stop_at(self):
         """Take on /stop-at and the usage plan as saved, perhaps by another window since."""
@@ -1721,13 +1743,13 @@ class BenjiApp(App):
             return
         if kind == "once":
             once = {"percent": number, "until": self.session_ends} if number else None
-            self.save_stop_at(lambda saved: setattr(saved, "once", once))
+            self.save_stop_at(lambda saved: setattr(saved, "once", once), share=True)
             text = (f"Benji stops at {number}% of this 5-hour window, then at the usual "
                     f"{self.stop_at.limits['five_hour'] or 'no'}% once it resets." if number else
                     "No one-time stop: the usual 5-hour one applies.")
         else:
             new = number if number else None if value == "off" else stopat.DEFAULTS[kind]
-            self.save_stop_at(lambda saved: saved.limits.update({kind: new}))
+            self.save_stop_at(lambda saved: saved.limits.update({kind: new}), share=True)
             limit = self.stop_at.limits[kind]
             text = (f"Benji stops when the plan's {stopat.LABELS[kind]} usage reaches {limit}%."
                     if limit is not None else f"Benji doesn't stop for the {stopat.LABELS[kind]} usage now "
@@ -2050,7 +2072,7 @@ class BenjiApp(App):
 
         def keep(saved):
             saved.plan = made
-        self.save_stop_at(keep)
+        self.save_stop_at(keep, share=True)
         self.stop_at.waived.clear()  # what you went past before, the new plan decides now
         self.plan_setting = self.busy
         self.after_plan_change()
@@ -2063,7 +2085,7 @@ class BenjiApp(App):
         return text, False
 
     def clear_usage_plan(self):
-        self.save_stop_at(lambda saved: setattr(saved, "plan", None))
+        self.save_stop_at(lambda saved: setattr(saved, "plan", None), share=True)
         self.after_plan_change()
 
     def after_plan_change(self):
