@@ -12,9 +12,12 @@ import asyncio
 import json
 import os
 import shutil
+from pathlib import Path
 
 from . import archive, names, sessions
-from .benji_settings import BENJI
+# benji_settings.BENJI, without importing its screens: the hub (~/benji/benji/hub/chat_window.py)
+# imports this module and has no Textual.
+BENJI = Path.home() / "benji"
 
 LOADED = {"anthropic/alwaysLoad": True}  # not deferred behind ToolSearch
 
